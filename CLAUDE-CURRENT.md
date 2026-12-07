@@ -2,6 +2,42 @@
 
 Current status and open items. Newest first; dates absolute.
 
+## 2026-11-09 -- LU factorization in utils (branch `lu`)
+
+`utils.lu_factorization(A)` factors an overlap matrix as `A = L U` with no row or
+column swapping. Inner-loop index fixed (elimination starts at row `C+1`); `L` and
+`U` take `np.result_type(A, float)` so complex overlaps keep their imaginary part
+and integer input is not rounded. Checked by hand only, not by a test file: real
+5x5, complex 5x5, and `[[4,3],[6,3]]` -> `L = [[1,0],[1.5,1]]`,
+`U = [[4,3],[0,-1.5]]`.
+
+### TO-DO
+
+- [ ] Test `lu_factorization` through the CCSD AAT work, by user decision. Cover a
+      complex overlap there, since that is where the real-only `L` bug would have
+      shown.
+
+## 2026-12-07 -- Plan: CI AATs through biorthonormal orbitals (branch `lu`)
+
+The user is implementing this, mostly by hand, on branch `lu`. Derivation:
+`~/Documents/Notes/ccsd_finite_difference_aat/theory_fin_diff.tex` (§1.3.3 spin
+orbital, §1.3.4 spatial, red lines are code-ready).
+
+- Keep the `AAT` class; its `__init__` already builds every overlap matrix needed.
+- One LU factorization and one amplitude conversion per bra-ket overlap matrix
+  (`pp`, `pn`, `np`, `nn` per element, plus `pu`, `nu`, `up`, `un`); converted
+  amplitudes are not shared between pairs.
+- One update function serves bra and ket: the bra uses `L.T` (plain transpose)
+  where the ket uses `U`. Separate spin-orbital and spatial versions.
+- New AAT methods sit beside `compute_SO_aats` / `compute_spatial_aats`, which stay
+  as the reference the new route must reproduce.
+
+### TO-DO
+
+- [ ] Guard against a small `|U_qq|` (no row swapping in the LU). Deferred by the
+      user: the same failure (orbitals swapping order between displaced points)
+      also affects the phase correction, so handle both together later.
+
 ## 2026-11-09 -- Python 3.10 dropped
 
 CI on Python 3.10 (Ubuntu and macOS) failed at `import psi4` from 2026-10-18 on:
