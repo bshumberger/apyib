@@ -515,12 +515,35 @@ def line_shape(frequency, intensity, fwhm, number_of_points, min_freq, max_freq)
 
 
 
+def lu_factorization(A):
+    """Custom LU factorization which avoids any row or column swapping.
 
+    Parameters
+    ----------
+    A : ndarray, shape (nbf, nbf)
+        nonorthogonal overlap matrix ``<bra|ket>``.
 
+    Returns
+    -------
+    L : ndarray, shape (nbf, nbf)
+        lower triangle from LU decomposition
+    U : ndarray, shape (nbf, nbf)
+        upper triangle from LU decomposition
+    """
+    # Set up number of orbitals and upper- and lower-triangular matrices.
+    # Both factors take the number type of the overlap matrix, promoted to at least floating point, so a complex
+    # overlap (magnetic field on) keeps its imaginary part and an integer input is not rounded off.
+    t = len(A)
+    number_type = np.result_type(A, float)
+    L = np.eye(t, dtype=number_type)
+    U = np.array(A, dtype=number_type)
 
+    for C in range(0,t):
+        for R in range(C+1,t):
+            L[R,C] += U[R,C] / U[C,C]
+            U[R,:] = U[R,:] - L[R,C] * U[C,:]
 
-
-
+    return L, U
 
 
 

@@ -9,6 +9,7 @@ import gc
 import opt_einsum as oe
 from apyib.utils import compute_mo_overlap
 from apyib.utils import compute_so_overlap
+from apyib.utils import lu_factorization
 from apyib.hamiltonian import Hamiltonian
 from apyib.energy import energy
 from apyib.hf_wfn import hf_wfn
@@ -80,45 +81,44 @@ class AAT(object):
         self.nfzc = wfn.H.basis_set.n_frozen_core()
         self.parameters = parameters
 
-        # Compute MO overlaps.
-        if parameters['method'] != 'RHF':
-            # < psi | psi >
-            mo_overlap_uu = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, unperturbed_basis, self.unperturbed_wfn)
+        # Compute MO overlaps. RHF needs them too, for the LU routes.
+        # < psi | psi >
+        mo_overlap_uu = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, unperturbed_basis, self.unperturbed_wfn)
+        if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
+            so_overlap_uu = compute_so_overlap(self.nbf, mo_overlap_uu)
+            self.overlap_uu = so_overlap_uu
+        else:
+            self.overlap_uu = mo_overlap_uu
+
+        # < psi | dpsi/dH >
+        self.overlap_up = []
+        self.overlap_un = []
+        for beta in range(3):
+            mo_overlap_up = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_pos_basis[beta], self.mag_pos_wfn[beta])
+            mo_overlap_un = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_neg_basis[beta], self.mag_neg_wfn[beta])
             if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
-                so_overlap_uu = compute_so_overlap(self.nbf, mo_overlap_uu)
-                self.overlap_uu = so_overlap_uu
+                so_overlap_up = compute_so_overlap(self.nbf, mo_overlap_up)
+                so_overlap_un = compute_so_overlap(self.nbf, mo_overlap_un)
+                self.overlap_up.append(so_overlap_up)
+                self.overlap_un.append(so_overlap_un)
             else:
-                self.overlap_uu = mo_overlap_uu
+                self.overlap_up.append(mo_overlap_up)
+                self.overlap_un.append(mo_overlap_un)
 
-            # < psi | dpsi/dH >
-            self.overlap_up = []
-            self.overlap_un = []
-            for beta in range(3):
-                mo_overlap_up = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_pos_basis[beta], self.mag_pos_wfn[beta])
-                mo_overlap_un = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_neg_basis[beta], self.mag_neg_wfn[beta])
-                if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
-                    so_overlap_up = compute_so_overlap(self.nbf, mo_overlap_up)
-                    so_overlap_un = compute_so_overlap(self.nbf, mo_overlap_un)
-                    self.overlap_up.append(so_overlap_up)
-                    self.overlap_un.append(so_overlap_un)
-                else:
-                    self.overlap_up.append(mo_overlap_up)
-                    self.overlap_un.append(mo_overlap_un)
-
-            # < dpsi/dR | psi >
-            self.overlap_pu = []
-            self.overlap_nu = []
-            for alpha in range(3*natom):
-                mo_overlap_pu = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
-                mo_overlap_nu = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
-                if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
-                    so_overlap_pu = compute_so_overlap(self.nbf, mo_overlap_pu)
-                    so_overlap_nu = compute_so_overlap(self.nbf, mo_overlap_nu)
-                    self.overlap_pu.append(so_overlap_pu)
-                    self.overlap_nu.append(so_overlap_nu)
-                else:
-                    self.overlap_pu.append(mo_overlap_pu)
-                    self.overlap_nu.append(mo_overlap_nu)
+        # < dpsi/dR | psi >
+        self.overlap_pu = []
+        self.overlap_nu = []
+        for alpha in range(3*natom):
+            mo_overlap_pu = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
+            mo_overlap_nu = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
+            if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
+                so_overlap_pu = compute_so_overlap(self.nbf, mo_overlap_pu)
+                so_overlap_nu = compute_so_overlap(self.nbf, mo_overlap_nu)
+                self.overlap_pu.append(so_overlap_pu)
+                self.overlap_nu.append(so_overlap_nu)
+            else:
+                self.overlap_pu.append(mo_overlap_pu)
+                self.overlap_nu.append(mo_overlap_nu)
 
         # < dpsi/dR | dpsi/dH >
         alpha = 3 * natom
@@ -699,25 +699,8 @@ class AAT(object):
         Compute the atomic axial tensors from the spatial orbital basis.
         """
         t0 = time.time()
-        # Compute normalization factors.
-        if self.parameters['method'] == 'RHF' or normalization == 'intermediate':
-            N = 1 
-            N_np = 1 
-            N_nn = 1 
-            N_mp = 1 
-            N_mn = 1
-        elif normalization == 'full' and self.parameters['method'] != 'CISD':
-            N = 1 / np.sqrt(self.unperturbed_T[0] + (2*oe.contract('ijab,ijab->', np.conjugate(self.unperturbed_T[2]), self.unperturbed_T[2]) - oe.contract('ijab,ijba->', np.conjugate(self.unperturbed_T[2]), self.unperturbed_T[2])))
-            N_np = 1 / np.sqrt(self.nuc_pos_T[alpha][0] + (2*oe.contract('ijab,ijab->', np.conjugate(self.nuc_pos_T[alpha][2]), self.nuc_pos_T[alpha][2]) - oe.contract('ijab,ijba->', np.conjugate(self.nuc_pos_T[alpha][2]), self.nuc_pos_T[alpha][2])))
-            N_nn = 1 / np.sqrt(self.nuc_neg_T[alpha][0] + (2*oe.contract('ijab,ijab->', np.conjugate(self.nuc_neg_T[alpha][2]), self.nuc_neg_T[alpha][2]) - oe.contract('ijab,ijba->', np.conjugate(self.nuc_neg_T[alpha][2]), self.nuc_neg_T[alpha][2])))
-            N_mp = 1 / np.sqrt(self.mag_pos_T[beta][0] + (2*oe.contract('ijab,ijab->', np.conjugate(self.mag_pos_T[beta][2]), self.mag_pos_T[beta][2]) - oe.contract('ijab,ijba->', np.conjugate(self.mag_pos_T[beta][2]), self.mag_pos_T[beta][2])))
-            N_mn = 1 / np.sqrt(self.mag_neg_T[beta][0] + (2*oe.contract('ijab,ijab->', np.conjugate(self.mag_neg_T[beta][2]), self.mag_neg_T[beta][2]) - oe.contract('ijab,ijba->', np.conjugate(self.mag_neg_T[beta][2]), self.mag_neg_T[beta][2])))
-        elif normalization == 'full' and self.parameters['method'] == 'CISD':
-            N = 1 / np.sqrt(self.unperturbed_T[0] + 2*oe.contract('ia,ia->', np.conjugate(self.unperturbed_T[1]), self.unperturbed_T[1]) + (2*oe.contract('ijab,ijab->', np.conjugate(self.unperturbed_T[2]), self.unperturbed_T[2]) - oe.contract('ijab,ijba->', np.conjugate(self.unperturbed_T[2]), self.unperturbed_T[2])))
-            N_np = 1 / np.sqrt(self.nuc_pos_T[alpha][0] + 2*oe.contract('ia,ia->', np.conjugate(self.nuc_pos_T[alpha][1]), self.nuc_pos_T[alpha][1]) + (2*oe.contract('ijab,ijab->', np.conjugate(self.nuc_pos_T[alpha][2]), self.nuc_pos_T[alpha][2]) - oe.contract('ijab,ijba->', np.conjugate(self.nuc_pos_T[alpha][2]), self.nuc_pos_T[alpha][2])))
-            N_nn = 1 / np.sqrt(self.nuc_neg_T[alpha][0] + 2*oe.contract('ia,ia->', np.conjugate(self.nuc_neg_T[alpha][1]), self.nuc_neg_T[alpha][1]) + (2*oe.contract('ijab,ijab->', np.conjugate(self.nuc_neg_T[alpha][2]), self.nuc_neg_T[alpha][2]) - oe.contract('ijab,ijba->', np.conjugate(self.nuc_neg_T[alpha][2]), self.nuc_neg_T[alpha][2])))
-            N_mp = 1 / np.sqrt(self.mag_pos_T[beta][0] + 2*oe.contract('ia,ia->', np.conjugate(self.mag_pos_T[beta][1]), self.mag_pos_T[beta][1]) + (2*oe.contract('ijab,ijab->', np.conjugate(self.mag_pos_T[beta][2]), self.mag_pos_T[beta][2]) - oe.contract('ijab,ijba->', np.conjugate(self.mag_pos_T[beta][2]), self.mag_pos_T[beta][2])))
-            N_mn = 1 / np.sqrt(self.mag_neg_T[beta][0] + 2*oe.contract('ia,ia->', np.conjugate(self.mag_neg_T[beta][1]), self.mag_neg_T[beta][1]) + (2*oe.contract('ijab,ijab->', np.conjugate(self.mag_neg_T[beta][2]), self.mag_neg_T[beta][2]) - oe.contract('ijab,ijba->', np.conjugate(self.mag_neg_T[beta][2]), self.mag_neg_T[beta][2])))
+        # Setting up normalization factors.
+        N, N_np, N_nn, N_mp, N_mn = self.compute_spatial_normalization(alpha, beta, normalization)
 
         # Compute the HF AAT.
         S_pp = np.linalg.det(self.overlap_pp[alpha][beta][0:self.ndocc,0:self.ndocc])**2
@@ -738,54 +721,54 @@ class AAT(object):
         if self.parameters['method'] != 'RHF':
             if self.parameters['method'] == 'CISD':
                 # t_ia
-                t1 = N * self.unperturbed_T[1]
+                t1 = self.unperturbed_T[1]
 
                 # dt_ia / dH
-                t1_dH = N_mp * self.mag_pos_T[beta][1] - N_mn * self.mag_neg_T[beta][1]
+                t1_dH = self.mag_pos_T[beta][1] - self.mag_neg_T[beta][1]
 
                 # t_ia*
                 t1_conj = np.conjugate(t1)
 
                 # dt_ijab / dR
-                t1_dR = np.conjugate(N_np * self.nuc_pos_T[alpha][1] - N_nn * self.nuc_neg_T[alpha][1])
+                t1_dR = np.conjugate(self.nuc_pos_T[alpha][1] - self.nuc_neg_T[alpha][1])
 
             # t_ijab
-            t2 = N * self.unperturbed_T[2]
+            t2 = self.unperturbed_T[2]
 
             # dt_ijab / dH
-            t2_dH = N_mp * self.mag_pos_T[beta][2] - N_mn * self.mag_neg_T[beta][2]
+            t2_dH = self.mag_pos_T[beta][2] - self.mag_neg_T[beta][2]
 
             # t_ijab*
             t2_conj = np.conjugate(t2)
 
             # dt_ijab / dR
-            t2_dR = np.conjugate(N_np * self.nuc_pos_T[alpha][2] - N_nn * self.nuc_neg_T[alpha][2])
+            t2_dR = np.conjugate(self.nuc_pos_T[alpha][2] - self.nuc_neg_T[alpha][2])
 
             # Unperturbed / Unperturbed
             S_uu, ia_S_uu, S_kc_uu, iajb_S_uu, S_kcld_uu, ia_S_kc_uu, iajb_S_kc_uu, ia_S_kcld_uu, iajb_S_kcld_uu = self.compute_all_dets(self.overlap_uu)
 
             if self.parameters['method'] == 'CISD':
                 # dt_ia/dR dt_kc/dH < ia | kc >
-                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_dR, t1_dH, ia_S_kc_uu) * S_uu
-                I_SS += 2 * oe.contract('ia,ia->', t1_dR, ia_S_uu) * oe.contract('kc,kc->', t1_dH, S_kc_uu)
+                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_dR, t1_dH, ia_S_kc_uu) * S_uu * N * N
+                I_SS += 2 * oe.contract('ia,ia->', t1_dR, ia_S_uu) * oe.contract('kc,kc->', t1_dH, S_kc_uu) * N * N
 
                 # dt_ijab/dR dt_kc/dH < ijab | kc >
-                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1_dH, iajb_S_kc_uu) * S_uu
-                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_uu) * oe.contract('kc,kc->', t1_dH, S_kc_uu)
-                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1_dH, ia_S_kc_uu, ia_S_uu)
+                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1_dH, iajb_S_kc_uu) * S_uu * N * N
+                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_uu) * oe.contract('kc,kc->', t1_dH, S_kc_uu) * N * N
+                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1_dH, ia_S_kc_uu, ia_S_uu) * N * N
 
                 # dt_ia/dR dt_klcd/dH < ia | klcd >
-                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_uu) * S_uu
-                I_SD += 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_uu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_uu)
-                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2_dH, ia_S_kc_uu, S_kc_uu)
+                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_uu) * S_uu * N * N
+                I_SD += 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_uu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_uu) * N * N
+                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2_dH, ia_S_kc_uu, S_kc_uu) * N * N
 
             # dt_ijab/dR dt_klcd/dH < ijab | klcd >
-            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_uu) * S_uu
-            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_uu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_uu)
-            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2_dH, iajb_S_kc_uu, S_kc_uu)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_uu, ia_S_uu)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_uu, ia_S_kcld_uu)
-            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_dR, t2_dH, ia_S_kc_uu, ia_S_kc_uu)
+            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_uu) * S_uu * N * N
+            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_uu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_uu) * N * N
+            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2_dH, iajb_S_kc_uu, S_kc_uu) * N * N
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_uu, ia_S_uu) * N * N
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_uu, ia_S_kcld_uu) * N * N
+            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_dR, t2_dH, ia_S_kc_uu, ia_S_kc_uu) * N * N
             del S_uu; del ia_S_uu; del S_kc_uu; del iajb_S_uu; del S_kcld_uu; del ia_S_kc_uu; del iajb_S_kc_uu; del ia_S_kcld_uu; del iajb_S_kcld_uu
             gc.collect()
 
@@ -794,33 +777,33 @@ class AAT(object):
 
             if self.parameters['method'] == 'CISD':
                 # dt_ia/dR < ia | d0/dH >
-                I_S0 += 2 * oe.contract('ia,ia->', t1_dR, ia_S_up) * S_up * N_mp
-
-                # dt_ijab/dR < ijab | d0/dH >
-                I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * S_up
-                I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_dR, ia_S_up), ia_S_up)
+                I_S0 += 2 * oe.contract('ia,ia->', t1_dR, ia_S_up) * S_up * N * N_mp
 
                 # dt_ia/dR t_kc < ia | dkc/dH >
-                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_dR, t1, ia_S_kc_up) * S_up
-                I_SS += 2 * oe.contract('ia,ia->', t1_dR, ia_S_up) * oe.contract('kc,kc->', t1, S_kc_up)
+                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_dR, t1, ia_S_kc_up) * S_up * N * N_mp
+                I_SS += 2 * oe.contract('ia,ia->', t1_dR, ia_S_up) * oe.contract('kc,kc->', t1, S_kc_up) * N * N_mp
 
                 # dt_ijab/dR t_kc < ijab | dkc/dH >
-                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1, iajb_S_kc_up) * S_up
-                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * oe.contract('kc,kc->', t1, S_kc_up)
-                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1, ia_S_kc_up, ia_S_up)
+                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1, iajb_S_kc_up) * S_up * N * N_mp
+                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * oe.contract('kc,kc->', t1, S_kc_up) * N * N_mp
+                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1, ia_S_kc_up, ia_S_up) * N * N_mp
 
                 # dt_ia/dR t_klcd < ia | dklcd/dH >
-                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_up) * S_up
-                I_SD += 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_up) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_up)
-                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2, ia_S_kc_up, S_kc_up)
+                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_up) * S_up * N * N_mp
+                I_SD += 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_up) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_up) * N * N_mp
+                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2, ia_S_kc_up, S_kc_up) * N * N_mp
+
+            # dt_ijab/dR < ijab | d0/dH >
+            I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * S_up * N * N_mp
+            I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_dR, ia_S_up), ia_S_up) * N * N_mp
 
             # dt_ijab/dR t_klcd < ijab | dklcd/dH >
-            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_up) * S_up
-            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_up)
-            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2, iajb_S_kc_up, S_kc_up)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_up, ia_S_up)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_up, ia_S_kcld_up)
-            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_dR, t2, ia_S_kc_up, ia_S_kc_up)
+            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_up) * S_up * N * N_mp
+            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_up) * N * N_mp
+            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2, iajb_S_kc_up, S_kc_up) * N * N_mp
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_up, ia_S_up) * N * N_mp
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_up, ia_S_kcld_up) * N * N_mp
+            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_dR, t2, ia_S_kc_up, ia_S_kc_up) * N * N_mp
             del S_up; del ia_S_up; del S_kc_up; del iajb_S_up; del S_kcld_up; del ia_S_kc_up; del iajb_S_kc_up; del ia_S_kcld_up; del iajb_S_kcld_up
             gc.collect()
 
@@ -829,33 +812,33 @@ class AAT(object):
 
             if self.parameters['method'] == 'CISD':
                 # dt_ia/dR < ia | d0/dH >
-                I_S0 -= 2 * oe.contract('ia,ia->', t1_dR, ia_S_un) * S_un * N_mn
-
-                # dt_ijab/dR < ijab | d0/dH >
-                I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * S_un
-                I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_dR, ia_S_un), ia_S_un)
+                I_S0 -= 2 * oe.contract('ia,ia->', t1_dR, ia_S_un) * S_un * N * N_mn
 
                 # dt_ia/dR t_kc < ia | dkc/dH >
-                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_dR, t1, ia_S_kc_un) * S_un
-                I_SS -= 2 * oe.contract('ia,ia->', t1_dR, ia_S_un) * oe.contract('kc,kc->', t1, S_kc_un)
+                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_dR, t1, ia_S_kc_un) * S_un * N * N_mn
+                I_SS -= 2 * oe.contract('ia,ia->', t1_dR, ia_S_un) * oe.contract('kc,kc->', t1, S_kc_un) * N * N_mn
 
                 # dt_ijab/dR t_kc < ijab | dkc/dH >
-                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1, iajb_S_kc_un) * S_un
-                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * oe.contract('kc,kc->', t1, S_kc_un)
-                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1, ia_S_kc_un, ia_S_un)
+                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1, iajb_S_kc_un) * S_un * N * N_mn
+                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * oe.contract('kc,kc->', t1, S_kc_un) * N * N_mn
+                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1, ia_S_kc_un, ia_S_un) * N * N_mn
 
                 # dt_ia/dR t_klcd < ia | dklcd/dH >
-                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_un) * S_un
-                I_SD -= 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_un) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_un)
-                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2, ia_S_kc_un, S_kc_un)
+                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_un) * S_un * N * N_mn
+                I_SD -= 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_un) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_un) * N * N_mn
+                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2, ia_S_kc_un, S_kc_un) * N * N_mn
+
+            # dt_ijab/dR < ijab | d0/dH >
+            I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * S_un * N * N_mn
+            I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_dR, ia_S_un), ia_S_un) * N * N_mn
 
             # dt_ijab/dR t_klcd < ijab | dklcd/dH >
-            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_un) * S_un
-            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_un)
-            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2, iajb_S_kc_un, S_kc_un)
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_un, ia_S_un)
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_un, ia_S_kcld_un)
-            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_dR, t2, ia_S_kc_un, ia_S_kc_un)
+            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_un) * S_un * N * N_mn
+            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_un) * N * N_mn
+            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2, iajb_S_kc_un, S_kc_un) * N * N_mn
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_un, ia_S_un) * N * N_mn
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_un, ia_S_kcld_un) * N * N_mn
+            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_dR, t2, ia_S_kc_un, ia_S_kc_un) * N * N_mn
             del S_un; del ia_S_un; del S_kc_un; del iajb_S_un; del S_kcld_un; del ia_S_kc_un; del iajb_S_kc_un; del ia_S_kcld_un; del iajb_S_kcld_un
             gc.collect()
 
@@ -864,33 +847,33 @@ class AAT(object):
 
             if self.parameters['method'] == 'CISD':
                 # dt_kc/dH < d0/dR | kc >
-                I_0S += 2 * oe.contract('kc,kc->', t1_dH, S_kc_pu) * S_pu * N_np
-
-                # dt_ijab/dH < d0/dR | klcd >
-                I_0D += 0.5 * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu) * S_pu
-                I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2_dH, S_kc_pu), S_kc_pu)
+                I_0S += 2 * oe.contract('kc,kc->', t1_dH, S_kc_pu) * S_pu * N_np * N
 
                 # t_ia dt_kc/dH < dia/dR | kc >
-                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1_dH, ia_S_kc_pu) * S_pu
-                I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pu) * oe.contract('kc,kc->', t1_dH, S_kc_pu)
+                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1_dH, ia_S_kc_pu) * S_pu * N_np * N
+                I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pu) * oe.contract('kc,kc->', t1_dH, S_kc_pu) * N_np * N
 
                 # t_ia dt_klcd/dH < dia/dR | klcd >
-                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_pu) * S_pu
-                I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu)
-                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2_dH, ia_S_kc_pu, S_kc_pu)
+                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_pu) * S_pu * N_np * N
+                I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu) * N_np * N
+                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2_dH, ia_S_kc_pu, S_kc_pu) * N_np * N
 
                 # t_ijab dt_kc/dH < dijab/dR | kc >
-                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1_dH, iajb_S_kc_pu) * S_pu
-                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pu) * oe.contract('kc,kc->', t1_dH, S_kc_pu)
-                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1_dH, ia_S_kc_pu, ia_S_pu)
+                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1_dH, iajb_S_kc_pu) * S_pu * N_np * N
+                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pu) * oe.contract('kc,kc->', t1_dH, S_kc_pu) * N_np * N
+                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1_dH, ia_S_kc_pu, ia_S_pu) * N_np * N
+
+            # dt_ijab/dH < d0/dR | klcd >
+            I_0D += 0.5 * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu) * S_pu * N_np * N
+            I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2_dH, S_kc_pu), S_kc_pu) * N_np * N
 
             # t_ijab dt_klcd/dH < dijab/dR | klcd >
-            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_pu) * S_pu
-            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu)
-            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH, iajb_S_kc_pu, S_kc_pu)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_pu, ia_S_pu)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_pu, ia_S_kcld_pu)
-            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2_dH, ia_S_kc_pu, ia_S_kc_pu)
+            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_pu) * S_pu * N_np * N
+            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu) * N_np * N
+            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH, iajb_S_kc_pu, S_kc_pu) * N_np * N
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_pu, ia_S_pu) * N_np * N
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_pu, ia_S_kcld_pu) * N_np * N
+            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2_dH, ia_S_kc_pu, ia_S_kc_pu) * N_np * N
             del S_pu; del ia_S_pu; del S_kc_pu; del iajb_S_pu; del S_kcld_pu; del ia_S_kc_pu; del iajb_S_kc_pu; del ia_S_kcld_pu; del iajb_S_kcld_pu
             gc.collect()
 
@@ -899,33 +882,33 @@ class AAT(object):
 
             if self.parameters['method'] == 'CISD':
                 # dt_kc/dH < d0/dR | kc >
-                I_0S -= 2 * oe.contract('kc,kc->', t1_dH, S_kc_nu) * S_nu * N_nn
-
-                # dt_ijab/dH < d0/dR | klcd >
-                I_0D -= 0.5 * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu) * S_nu
-                I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2_dH, S_kc_nu), S_kc_nu)
+                I_0S -= 2 * oe.contract('kc,kc->', t1_dH, S_kc_nu) * S_nu * N_nn * N
 
                 # t_ia dt_kc/dH < dia/dR | kc >
-                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1_dH, ia_S_kc_nu) * S_nu
-                I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_nu) * oe.contract('kc,kc->', t1_dH, S_kc_nu)
+                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1_dH, ia_S_kc_nu) * S_nu * N_nn * N
+                I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_nu) * oe.contract('kc,kc->', t1_dH, S_kc_nu) * N_nn * N
 
                 # t_ia dt_klcd/dH < dia/dR | klcd >
-                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_nu) * S_nu
-                I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_nu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu)
-                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2_dH, ia_S_kc_nu, S_kc_nu)
+                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_nu) * S_nu * N_nn * N
+                I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_nu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu) * N_nn * N
+                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2_dH, ia_S_kc_nu, S_kc_nu) * N_nn * N
 
                 # t_ijab dt_kc/dH < dijab/dR | kc >
-                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1_dH, iajb_S_kc_nu) * S_nu
-                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nu) * oe.contract('kc,kc->', t1_dH, S_kc_nu)
-                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1_dH, ia_S_kc_nu, ia_S_nu)
+                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1_dH, iajb_S_kc_nu) * S_nu * N_nn * N
+                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nu) * oe.contract('kc,kc->', t1_dH, S_kc_nu) * N_nn * N
+                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1_dH, ia_S_kc_nu, ia_S_nu) * N_nn * N
+
+            # dt_ijab/dH < d0/dR | klcd >
+            I_0D -= 0.5 * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu) * S_nu * N_nn * N
+            I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2_dH, S_kc_nu), S_kc_nu) * N_nn * N
 
             # t_ijab dt_klcd/dH < dijab/dR | klcd >
-            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_nu) * S_nu
-            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu)
-            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH, iajb_S_kc_nu, S_kc_nu)
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_nu, ia_S_nu)
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_nu, ia_S_kcld_nu)
-            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2_dH, ia_S_kc_nu, ia_S_kc_nu)
+            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_nu) * S_nu * N_nn * N
+            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu) * N_nn * N
+            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH, iajb_S_kc_nu, S_kc_nu) * N_nn * N
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_nu, ia_S_nu) * N_nn * N
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_nu, ia_S_kcld_nu) * N_nn * N
+            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2_dH, ia_S_kc_nu, ia_S_kc_nu) * N_nn * N
             del S_nu; del ia_S_nu; del S_kc_nu; del iajb_S_nu; del S_kcld_nu; del ia_S_kc_nu; del iajb_S_kc_nu; del ia_S_kcld_nu; del iajb_S_kcld_nu
             gc.collect()
 
@@ -934,40 +917,40 @@ class AAT(object):
 
             if self.parameters['method'] == 'CISD':
                 # t_kc < d0/dR | dkc/dH >
-                I_0S += 2 * oe.contract('kc,kc->', t1, S_kc_pp) * S_pp * N_np
+                I_0S += 2 * oe.contract('kc,kc->', t1, S_kc_pp) * S_pp * N_np * N_mp
 
                 # t_ia < dia/dR | d0/dH >
-                I_S0 += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * S_pp * N_mp
-
-                # t_klcd < d0/dR | dklcd/dH >
-                I_0D += 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp) * S_pp
-                I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_pp), S_kc_pp)
-
-                # t_ijab < dijab/dR | d0/dH >
-                I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * S_pp
-                I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_pp), ia_S_pp)
+                I_S0 += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * S_pp * N_np * N_mp
 
                 # t_ia t_kc < dia/dR | dkc/dH >
-                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_pp) * S_pp
-                I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * oe.contract('kc,kc->', t1, S_kc_pp)
+                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_pp) * S_pp * N_np * N_mp
+                I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * oe.contract('kc,kc->', t1, S_kc_pp) * N_np * N_mp
 
                 # t_ia t_klcd < dia/dR | dklcd/dH >
-                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pp) * S_pp
-                I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp)
-                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_pp, S_kc_pp)
+                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pp) * S_pp * N_np * N_mp
+                I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp) * N_np * N_mp
+                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_pp, S_kc_pp) * N_np * N_mp
 
                 # t_ijab t_kc < dijab/dR | dkc/dH >
-                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_pp) * S_pp
-                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * oe.contract('kc,kc->', t1, S_kc_pp)
-                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_pp, ia_S_pp)
+                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_pp) * S_pp * N_np * N_mp
+                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * oe.contract('kc,kc->', t1, S_kc_pp) * N_np * N_mp
+                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_pp, ia_S_pp) * N_np * N_mp
+
+            # t_klcd < d0/dR | dklcd/dH >
+            I_0D += 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp) * S_pp * N_np * N_mp
+            I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_pp), S_kc_pp) * N_np * N_mp
+
+            # t_ijab < dijab/dR | d0/dH >
+            I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * S_pp * N_np * N_mp
+            I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_pp), ia_S_pp) * N_np * N_mp
 
             # t_ijab t_klcd < dijab/dR | dklcd/dH >
-            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_pp) * S_pp
-            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp)
-            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_pp, S_kc_pp)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pp, ia_S_pp)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_pp, ia_S_kcld_pp)
-            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2, ia_S_kc_pp, ia_S_kc_pp)
+            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_pp) * S_pp * N_np * N_mp
+            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp) * N_np * N_mp
+            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_pp, S_kc_pp) * N_np * N_mp
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pp, ia_S_pp) * N_np * N_mp
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_pp, ia_S_kcld_pp) * N_np * N_mp
+            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2, ia_S_kc_pp, ia_S_kc_pp) * N_np * N_mp
             del S_pp; del ia_S_pp; del S_kc_pp; del iajb_S_pp; del S_kcld_pp; del ia_S_kc_pp; del iajb_S_kc_pp; del ia_S_kcld_pp; del iajb_S_kcld_pp
             gc.collect()
 
@@ -976,40 +959,40 @@ class AAT(object):
 
             if self.parameters['method'] == 'CISD':
                 # t_kc < d0/dR | dkc/dH >
-                I_0S -= 2 * oe.contract('kc,kc->', t1, S_kc_pn) * S_pn * N_np
+                I_0S -= 2 * oe.contract('kc,kc->', t1, S_kc_pn) * S_pn * N_np * N_mn
 
                 # t_ia < dia/dR | d0/dH >
-                I_S0 -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * S_pn * N_mn
-
-                # t_klcd < d0/dR | dklcd/dH >
-                I_0D -= 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn) * S_pn
-                I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_pn), S_kc_pn)
-
-                # t_ijab < dijab/dR | d0/dH >
-                I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * S_pn
-                I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_pn), ia_S_pn)
+                I_S0 -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * S_pn * N_np * N_mn
 
                 # t_ia t_kc < dia/dR | dkc/dH >
-                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_pn) * S_pn
-                I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * oe.contract('kc,kc->', t1, S_kc_pn)
+                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_pn) * S_pn * N_np * N_mn
+                I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * oe.contract('kc,kc->', t1, S_kc_pn) * N_np * N_mn
 
                 # t_ia t_klcd < dia/dR | dklcd/dH >
-                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pn) * S_pn
-                I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn)
-                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_pn, S_kc_pn)
+                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pn) * S_pn * N_np * N_mn
+                I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn) * N_np * N_mn
+                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_pn, S_kc_pn) * N_np * N_mn
 
                 # t_ijab t_kc < dijab/dR | dkc/dH >
-                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_pn) * S_pn
-                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * oe.contract('kc,kc->', t1, S_kc_pn)
-                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_pn, ia_S_pn)
+                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_pn) * S_pn * N_np * N_mn
+                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * oe.contract('kc,kc->', t1, S_kc_pn) * N_np * N_mn
+                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_pn, ia_S_pn) * N_np * N_mn
+
+            # t_klcd < d0/dR | dklcd/dH >
+            I_0D -= 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn) * S_pn * N_np * N_mn
+            I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_pn), S_kc_pn) * N_np * N_mn
+
+            # t_ijab < dijab/dR | d0/dH >
+            I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * S_pn * N_np * N_mn
+            I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_pn), ia_S_pn) * N_np * N_mn
 
             # t_ijab t_klcd < dijab/dR | dklcd/dH >
-            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_pn) * S_pn
-            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn)
-            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_pn, S_kc_pn)
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pn, ia_S_pn)
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_pn, ia_S_kcld_pn)
-            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2, ia_S_kc_pn, ia_S_kc_pn)
+            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_pn) * S_pn * N_np * N_mn
+            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn) * N_np * N_mn
+            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_pn, S_kc_pn) * N_np * N_mn
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pn, ia_S_pn) * N_np * N_mn
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_pn, ia_S_kcld_pn) * N_np * N_mn
+            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2, ia_S_kc_pn, ia_S_kc_pn) * N_np * N_mn
             del S_pn; del ia_S_pn; del S_kc_pn; del iajb_S_pn; del S_kcld_pn; del ia_S_kc_pn; del iajb_S_kc_pn; del ia_S_kcld_pn; del iajb_S_kcld_pn
             gc.collect()
 
@@ -1018,40 +1001,40 @@ class AAT(object):
 
             if self.parameters['method'] == 'CISD':
                 # t_kc < d0/dR | dkc/dH >
-                I_0S -= 2 * oe.contract('kc,kc->', t1, S_kc_np) * S_np * N_nn
+                I_0S -= 2 * oe.contract('kc,kc->', t1, S_kc_np) * S_np * N_nn * N_mp
 
                 # t_ia < dia/dR | d0/dH >
-                I_S0 -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_np) * S_np * N_mp
-
-                # t_klcd < d0/dR | dklcd/dH >
-                I_0D -= 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np) * S_np
-                I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_np), S_kc_np)
-
-                # t_ijab < dijab/dR | d0/dH >
-                I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * S_np
-                I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_np), ia_S_np)
+                I_S0 -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_np) * S_np * N_nn * N_mp
 
                 # t_ia t_kc < dia/dR | dkc/dH >
-                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_np) * S_np
-                I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_np) * oe.contract('kc,kc->', t1, S_kc_np)
+                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_np) * S_np * N_nn * N_mp
+                I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_np) * oe.contract('kc,kc->', t1, S_kc_np) * N_nn * N_mp
 
                 # t_ia t_klcd < dia/dR | dklcd/dH >
-                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_np) * S_np
-                I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_np) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np)
-                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_np, S_kc_np)
+                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_np) * S_np * N_nn * N_mp
+                I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_np) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np) * N_nn * N_mp
+                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_np, S_kc_np) * N_nn * N_mp
 
                 # t_ijab t_kc < dijab/dR | dkc/dH >
-                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_np) * S_np
-                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * oe.contract('kc,kc->', t1, S_kc_np)
-                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_np, ia_S_np)
+                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_np) * S_np * N_nn * N_mp
+                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * oe.contract('kc,kc->', t1, S_kc_np) * N_nn * N_mp
+                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_np, ia_S_np) * N_nn * N_mp
+
+            # t_klcd < d0/dR | dklcd/dH >
+            I_0D -= 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np) * S_np * N_nn * N_mp
+            I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_np), S_kc_np) * N_nn * N_mp
+
+            # t_ijab < dijab/dR | d0/dH >
+            I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * S_np * N_nn * N_mp
+            I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_np), ia_S_np) * N_nn * N_mp
 
             # t_ijab t_klcd < dijab/dR | dklcd/dH >
-            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_np) * S_np
-            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np)
-            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_np, S_kc_np)
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_np, ia_S_np)
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_np, ia_S_kcld_np)
-            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2, ia_S_kc_np, ia_S_kc_np)
+            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_np) * S_np * N_nn * N_mp
+            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np) * N_nn * N_mp
+            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_np, S_kc_np) * N_nn * N_mp
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_np, ia_S_np) * N_nn * N_mp
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_np, ia_S_kcld_np) * N_nn * N_mp
+            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2, ia_S_kc_np, ia_S_kc_np) * N_nn * N_mp
             del S_np; del ia_S_np; del S_kc_np; del iajb_S_np; del S_kcld_np; del ia_S_kc_np; del iajb_S_kc_np; del ia_S_kcld_np; del iajb_S_kcld_np
             gc.collect()
 
@@ -1060,40 +1043,40 @@ class AAT(object):
 
             if self.parameters['method'] == 'CISD':
                 # t_kc < d0/dR | dkc/dH >
-                I_0S += 2 * oe.contract('kc,kc->', t1, S_kc_nn) * S_nn * N_nn
+                I_0S += 2 * oe.contract('kc,kc->', t1, S_kc_nn) * S_nn * N_nn * N_mn
 
                 # t_ia < dia/dR | d0/dH >
-                I_S0 += 2 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * S_nn * N_mn
-
-                # t_klcd < d0/dR | dklcd/dH >
-                I_0D += 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn) * S_nn
-                I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_nn), S_kc_nn)
-
-                # t_ijab < dijab/dR | d0/dH >
-                I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * S_nn
-                I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_nn), ia_S_nn)
+                I_S0 += 2 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * S_nn * N_nn * N_mn
 
                 # t_ia t_kc < dia/dR | dkc/dH >
-                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_nn) * S_nn
-                I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * oe.contract('kc,kc->', t1, S_kc_nn)
+                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_nn) * S_nn * N_nn * N_mn
+                I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * oe.contract('kc,kc->', t1, S_kc_nn) * N_nn * N_mn
 
                 # t_ia t_klcd < dia/dR | dklcd/dH >
-                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_nn) * S_nn
-                I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn)
-                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_nn, S_kc_nn)
+                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_nn) * S_nn * N_nn * N_mn
+                I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn) * N_nn * N_mn
+                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_nn, S_kc_nn) * N_nn * N_mn
 
                 # t_ijab t_kc < dijab/dR | dkc/dH >
-                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_nn) * S_nn
-                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * oe.contract('kc,kc->', t1, S_kc_nn)
-                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_nn, ia_S_nn)
+                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_nn) * S_nn * N_nn * N_mn
+                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * oe.contract('kc,kc->', t1, S_kc_nn) * N_nn * N_mn
+                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_nn, ia_S_nn) * N_nn * N_mn
+
+            # t_klcd < d0/dR | dklcd/dH >
+            I_0D += 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn) * S_nn * N_nn * N_mn
+            I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_nn), S_kc_nn) * N_nn * N_mn
+
+            # t_ijab < dijab/dR | d0/dH >
+            I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * S_nn * N_nn * N_mn
+            I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_nn), ia_S_nn) * N_nn * N_mn
 
             # t_ijab t_klcd < dijab/dR | dklcd/dH >
-            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_nn) * S_nn
-            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn)
-            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_nn, S_kc_nn)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_nn, ia_S_nn)
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_nn, ia_S_kcld_nn)
-            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2, ia_S_kc_nn, ia_S_kc_nn)
+            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_nn) * S_nn * N_nn * N_mn
+            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn) * N_nn * N_mn
+            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_nn, S_kc_nn) * N_nn * N_mn
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_nn, ia_S_nn) * N_nn * N_mn
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_nn, ia_S_kcld_nn) * N_nn * N_mn
+            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2, ia_S_kc_nn, ia_S_kc_nn) * N_nn * N_mn
             del S_nn; del ia_S_nn; del S_kc_nn; del iajb_S_nn; del S_kcld_nn; del ia_S_kc_nn; del iajb_S_kc_nn; del ia_S_kcld_nn; del iajb_S_kcld_nn
             gc.collect()
 
@@ -1104,6 +1087,596 @@ class AAT(object):
         print(f"AAT element computed in {t1-t0} seconds.")
 
         return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+
+
+################## New Code ################
+
+    def convert_SO_coefficients(self, overlap, bra_T_list, ket_T_list):
+        """ Compute determinant coefficients in a biorthonormal basis using the LU factorization. """
+        # Setting up occupied and virtual spaces.
+        nf = 2 * self.nfzc
+        no = 2 * self.ndocc
+        nv = 2 * self.nbf - 2 * self.ndocc
+        nt = 2 * self.nbf
+
+        # Obtain overlap and amplitudes.
+        S = np.copy(overlap)
+
+        # Perform LU factorization.
+        L, U = lu_factorization(S)
+
+        # Obtain amplitudes.
+        number_type = np.result_type(L, U, *bra_T_list[:3], *ket_T_list[:3])
+        T0_bra = np.array(bra_T_list[0], dtype=number_type)
+        T1_bra = np.array(bra_T_list[1], dtype=number_type)
+        T2_bra = np.array(bra_T_list[2], dtype=number_type)
+
+        T0_ket = np.array(ket_T_list[0], dtype=number_type)
+        T1_ket = np.array(ket_T_list[1], dtype=number_type)
+        T2_ket = np.array(ket_T_list[2], dtype=number_type)
+
+        # Setting up arrays for MP2 and CID with empty singles, and for RHF with empty singles and doubles.
+        if np.ndim(T1_bra) == 0:
+            T1_bra = np.zeros((no-nf,nv), dtype=number_type)
+        if np.ndim(T1_ket) == 0:
+            T1_ket = np.zeros((no-nf,nv), dtype=number_type)
+        if np.ndim(T2_bra) == 0:
+            T2_bra = np.zeros((no-nf,no-nf,nv,nv), dtype=number_type)
+        if np.ndim(T2_ket) == 0:
+            T2_ket = np.zeros((no-nf,no-nf,nv,nv), dtype=number_type)
+
+        # Update coefficients one orbital at a time.
+        # Amplitude rows exclude the frozen core, so occupied spin orbital q is row q - nf. Core orbitals are never holes,
+        # so their steps (q < nf) only scale by U[q,q], and holes never move into them.
+        for q in range(0,nt):
+            if q < no:
+                # Singles update.
+                for i in range(0,no-nf):
+                    if i + nf == q:
+                        for s in range(nf,q):
+                            # (not of K')
+                            T1_ket[i,:] -= U[s,q] * T1_ket[s-nf,:]
+                            T1_bra[i,:] -= L[q,s] * T1_bra[s-nf,:]
+
+                # Doubles update.
+                for i in range(0,no-nf):
+                    for j in range(0,no-nf):
+                        if i + nf == q:
+                            for s in range(nf,q):
+                                # (not of K')
+                                T2_ket[i,j,:,:] -= U[s,q] * T2_ket[s-nf,j,:,:]
+                                T2_bra[i,j,:,:] -= L[q,s] * T2_bra[s-nf,j,:,:]
+                        if j + nf == q:
+                            for s in range(nf,q):
+                                # (not of K')
+                                T2_ket[i,j,:,:] -= U[s,q] * T2_ket[i,s-nf,:,:]
+                                T2_bra[i,j,:,:] -= L[q,s] * T2_bra[i,s-nf,:,:]
+
+            elif q >= no:
+                Q = q - no
+                # Reference update (not of K').
+                for s in range(nf,no):
+                        T0_ket += U[s,q] * T1_ket[s-nf,Q]
+                        T0_bra += L[q,s] * T1_bra[s-nf,Q]
+
+                # Singles update.
+                for a in range(0,nv):
+                    if a != Q:
+                        for s in range(0,q):
+                            S = s - no
+                            if nf <= s < no:
+                                # (not of K' with q vir and s occ)
+                                T1_ket[:,a] += U[s,q] * T2_ket[:,s-nf,a,Q]     # Excluding factor of 4 in notes since T2 carries prefactor of 1/4.
+                                T1_bra[:,a] += L[q,s] * T2_bra[:,s-nf,a,Q]     # Excluding factor of 4 in notes since T2 carries prefactor of 1/4.
+                            if a == S:
+                                # (not of K' with q vir and s vir)
+                                T1_ket[:,a] += U[s,q] * T1_ket[:,Q]
+                                T1_bra[:,a] += L[q,s] * T1_bra[:,Q]
+                    elif a == Q:
+                        # (of K')
+                        T1_ket[:,a] *= U[q,q]
+                        T1_bra[:,a] *= L[q,q]
+
+                # Doubles update.
+                for a in range(0,nv):
+                    for b in range(0,nv):
+                        if a == Q or b == Q:
+                            # (of K')
+                            T2_ket[:,:,a,b] *= U[q,q]
+                            T2_bra[:,:,a,b] *= L[q,q]
+                        if a != Q and b != Q:
+                            for s in range(0,q):
+                                S = s - no
+                                if a == S:
+                                    # (not of K')
+                                    T2_ket[:,:,a,b] += U[s,q] * T2_ket[:,:,Q,b]
+                                    T2_bra[:,:,a,b] += L[q,s] * T2_bra[:,:,Q,b]
+                                if b == S:
+                                    T2_ket[:,:,a,b] += U[s,q] * T2_ket[:,:,a,Q]
+                                    T2_bra[:,:,a,b] += L[q,s] * T2_bra[:,:,a,Q]
+
+            # Updates for q of K' in the occupied space such that the previous updates were done on the q-1 step.
+            if q < no:
+                # Reference update (of K').
+                T0_ket *= U[q,q]
+                T0_bra *= L[q,q]
+
+                # Singles update.
+                for i in range(0,no-nf):
+                    if i + nf != q:
+                        # (of K')
+                        T1_ket[i,:] *= U[q,q]
+                        T1_bra[i,:] *= L[q,q]
+
+                # Doubles update.
+                for i in range(0,no-nf):
+                    for j in range(0,no-nf):
+                        if i + nf != q and j + nf != q:
+                            # (of K')
+                            T2_ket[i,j,:,:] *= U[q,q]
+                            T2_bra[i,j,:,:] *= L[q,q]
+
+        bra_T_list_lu = [T0_bra, T1_bra, T2_bra]
+        ket_T_list_lu = [T0_ket, T1_ket, T2_ket]
+
+        return bra_T_list_lu, ket_T_list_lu
+
+
+
+    def spin_orbital_overlap(self, overlap):
+        """Return an MO overlap matrix in the spin-orbital basis.
+
+        Parameters
+        ----------
+        overlap : ndarray
+            Bra/ket MO overlap, spatial (nbf x nbf) or spin-orbital (2 nbf x 2 nbf).
+
+        Returns
+        -------
+        ndarray
+            The overlap in spin orbitals, ordered 1a, 1b, 2a, 2b, ...
+
+        Notes
+        -----
+        The _SO methods store spin-orbital overlaps. RHF has no _SO method, so it stores spatial overlaps and they are
+        written in spin orbitals here without changing the stored ones. A correlated spatial method (e.g. 'CISD') has
+        spatial amplitudes the spin-orbital route cannot read, so it raises rather than returning a wrong number.
+        """
+        if overlap.shape[0] == 2 * self.nbf:
+            return overlap
+        if self.parameters['method'] != 'RHF':
+            raise ValueError(f"The spin-orbital route needs spin-orbital amplitudes; method '{self.parameters['method']}' is spatial (use the _SO method or the spatial route).")
+        return compute_so_overlap(self.nbf, overlap)
+
+
+
+    def compute_SO_aats_LU(self, alpha, beta, normalization='full'):
+        """Compute one AAT element (alpha, beta) in the spin-orbital basis
+        using a biorthonormal representation of the perturbed orbitals
+        obtained by and LU factorization.
+
+        Sums all determinant contributions (HF, singles, doubles) appropriate
+        for the method specified in ``parameters['method']``.
+
+        Parameters
+        ----------
+        alpha : int
+            Nuclear displacement index (0 to 3*natom - 1).
+        beta : int
+            Magnetic field direction index (0, 1, or 2).
+        normalization : {'full', 'intermediate'}, optional
+            Wavefunction normalization convention (default ``'full'``).
+
+        Returns
+        -------
+        float
+            The imaginary part of the central-difference AAT element.
+        """
+        t0 = time.time()
+        # Setting up normalization factors.
+        N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
+
+        # Setting up t-amplitude derivatives.
+        dT_dR = []
+        dT_dH = []
+        T_bra = []
+        T_ket = []
+
+        for x in range(3):
+            dT_dR.append(np.conjugate(self.nuc_pos_T[alpha][x] - self.nuc_neg_T[alpha][x]))
+            dT_dH.append(self.mag_pos_T[beta][x] - self.mag_neg_T[beta][x])
+            T_bra.append(np.conjugate(self.unperturbed_T[x]))
+            T_ket.append(self.unperturbed_T[x])
+
+        # Setting up arrays for MP2 and CID with empty singles.
+        nf = 2 * self.nfzc
+        no = 2 * self.ndocc
+        nv = 2 * self.nbf - 2 * self.ndocc
+
+        if np.ndim(dT_dR[1]) == 0:
+            dT_dR[1] = np.zeros((no-nf,nv))
+        if np.ndim(dT_dH[1]) == 0:
+            dT_dH[1] = np.zeros((no-nf,nv))
+
+        # Move the perturbation from the overlap matrix to the determinant coefficients by LU decomposition.
+        T_nump_bra, T_nump_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_up[beta]), dT_dR, T_ket)
+        T_numn_bra, T_numn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_un[beta]), dT_dR, T_ket)
+
+        T_npmu_bra, T_npmu_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pu[alpha]), T_bra, dT_dH)
+        T_nnmu_bra, T_nnmu_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_nu[alpha]), T_bra, dT_dH)
+
+        T_npmp_bra, T_npmp_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pp[alpha][beta]), T_bra, T_ket)
+        T_npmn_bra, T_npmn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pn[alpha][beta]), T_bra, T_ket)
+        T_nnmp_bra, T_nnmp_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_np[alpha][beta]), T_bra, T_ket)
+        T_nnmn_bra, T_nnmn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_nn[alpha][beta]), T_bra, T_ket)
+
+        # Compute the HF term of the AATs.
+        I_00 = dT_dR[0] * dT_dH[0] * N * N
+        I_00 += T_nump_bra[0] * T_nump_ket[0] * N * N_mp - T_numn_bra[0] * T_numn_ket[0] * N * N_mn
+        I_00 += T_npmu_bra[0] * T_npmu_ket[0] * N_np * N - T_nnmu_bra[0] * T_nnmu_ket[0] * N_nn * N
+        I_00 += T_npmp_bra[0] * T_npmp_ket[0] * N_np * N_mp - T_npmn_bra[0] * T_npmn_ket[0] * N_np * N_mn - T_nnmp_bra[0] * T_nnmp_ket[0] * N_nn * N_mp + T_nnmn_bra[0] * T_nnmn_ket[0] * N_nn * N_mn
+
+        if self.parameters['method'] != 'RHF':
+            # Add singles contribution (for all methods).
+            I_SS =  oe.contract('ia,ia->', dT_dR[1], dT_dH[1]) * N * N
+            I_SS += oe.contract('ia,ia->', T_nump_bra[1], T_nump_ket[1]) * N * N_mp - oe.contract('ia,ia->', T_numn_bra[1], T_numn_ket[1]) * N * N_mn 
+            I_SS += oe.contract('ia,ia->', T_npmu_bra[1], T_npmu_ket[1]) * N_np * N - oe.contract('ia,ia->', T_nnmu_bra[1], T_nnmu_ket[1]) * N_nn * N
+            I_SS += oe.contract('ia,ia->', T_npmp_bra[1], T_npmp_ket[1]) * N_np * N_mp - oe.contract('ia,ia->', T_npmn_bra[1], T_npmn_ket[1]) * N_np * N_mn - oe.contract('ia,ia->', T_nnmp_bra[1], T_nnmp_ket[1]) * N_nn * N_mp + oe.contract('ia,ia->', T_nnmn_bra[1], T_nnmn_ket[1]) * N_nn * N_mn
+
+            # Add doubles contribution (for all methods).
+            I_DD =  0.25 * (oe.contract('ijab,ijab->', dT_dR[2], dT_dH[2]) * N * N)
+            I_DD += 0.25 * (oe.contract('ijab,ijab->', T_nump_bra[2], T_nump_ket[2]) * N * N_mp - oe.contract('ijab,ijab->', T_numn_bra[2], T_numn_ket[2]) * N * N_mn)
+            I_DD += 0.25 * (oe.contract('ijab,ijab->', T_npmu_bra[2], T_npmu_ket[2]) * N_np * N - oe.contract('ijab,ijab->', T_nnmu_bra[2], T_nnmu_ket[2]) * N_nn * N)
+            I_DD += 0.25 * (oe.contract('ijab,ijab->', T_npmp_bra[2], T_npmp_ket[2]) * N_np * N_mp - oe.contract('ijab,ijab->', T_npmn_bra[2], T_npmn_ket[2]) * N_np * N_mn - oe.contract('ijab,ijab->', T_nnmp_bra[2], T_nnmp_ket[2]) * N_nn * N_mp + oe.contract('ijab,ijab->', T_nnmn_bra[2], T_nnmn_ket[2]) * N_nn * N_mn)
+        else:
+            I_SS = 0
+            I_DD = 0
+
+        I = I_00 + I_DD + I_SS
+
+        t1 =time.time()
+        print(f"AAT element computed in {t1-t0} seconds by LU decomposition.")
+
+        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+
+
+
+    def compute_spatial_normalization(self, alpha, beta, normalization):
+        """Compute spatial-orbital wavefunction normalization factors for the given displacement pair."""
+        # The spatial overlap of a closed-shell wavefunction with itself is c0^2 + 2 sum |t_ia|^2 + 2 sum |t_ijab|^2 - sum t_ijab* t_ijba.
+        def inverse_norm(T, singles):
+            norm = T[0]**2 + 2 * oe.contract('ijab,ijab->', np.conjugate(T[2]), T[2]) - oe.contract('ijab,ijba->', np.conjugate(T[2]), T[2])
+            if singles:
+                norm += 2 * oe.contract('ia,ia->', np.conjugate(T[1]), T[1])
+            return 1 / np.sqrt(norm)
+
+        if self.parameters['method'] == 'RHF' or normalization == 'intermediate':
+            return 1, 1, 1, 1, 1
+
+        singles = self.parameters['method'] == 'CISD'
+        N = inverse_norm(self.unperturbed_T, singles)
+        N_np = inverse_norm(self.nuc_pos_T[alpha], singles)
+        N_nn = inverse_norm(self.nuc_neg_T[alpha], singles)
+        N_mp = inverse_norm(self.mag_pos_T[beta], singles)
+        N_mn = inverse_norm(self.mag_neg_T[beta], singles)
+
+        return N, N_np, N_nn, N_mp, N_mn
+
+
+
+    def convert_spatial_coefficients(self, overlap, bra_T_list, ket_T_list):
+        """ Compute spatial determinant coefficients in a biorthonormal basis using the LU factorization. """
+        # Setting up occupied and virtual spaces.
+        nf = self.nfzc
+        no = self.ndocc
+        nv = self.nbf - self.ndocc
+        nt = self.nbf
+
+        # Obtain overlap and amplitudes.
+        S = np.copy(overlap)
+
+        # Perform LU factorization. The spin-orbital factors are the spatial ones on each spin block (Eq. SA_LU).
+        L, U = lu_factorization(S)
+
+        # Obtain amplitudes.
+        number_type = np.result_type(L, U, *bra_T_list[:3], *ket_T_list[:3])
+        T0_bra = np.array(bra_T_list[0], dtype=number_type)
+        T1_bra = np.array(bra_T_list[1], dtype=number_type)
+        T2_bra = np.array(bra_T_list[2], dtype=number_type)
+
+        T0_ket = np.array(ket_T_list[0], dtype=number_type)
+        T1_ket = np.array(ket_T_list[1], dtype=number_type)
+        T2_ket = np.array(ket_T_list[2], dtype=number_type)
+
+        # Setting up arrays for MP2 and CID with empty singles, and for RHF with empty singles and doubles.
+        if np.ndim(T1_bra) == 0:
+            T1_bra = np.zeros((no-nf,nv), dtype=number_type)
+        if np.ndim(T1_ket) == 0:
+            T1_ket = np.zeros((no-nf,nv), dtype=number_type)
+        if np.ndim(T2_bra) == 0:
+            T2_bra = np.zeros((no-nf,no-nf,nv,nv), dtype=number_type)
+        if np.ndim(T2_ket) == 0:
+            T2_ket = np.zeros((no-nf,no-nf,nv,nv), dtype=number_type)
+
+        # Update coefficients one spatial orbital at a time, each step replacing q_alpha then q_beta.
+        # T1 is d~_i^a and T2 is 4 d~_ij^ab in the notes, so the notes' 4 d~ becomes T2, 8 d~ becomes 2 T2, and
+        # the 4 d~ d~ products become T2. Every right-hand side uses the step q-1 coefficients (the _old copies).
+        # Amplitude rows exclude the frozen core, so occupied spatial orbital q is row q - nf. Core orbitals are never
+        # holes, so their steps (q < nf) only scale by U[q,q]^2, and holes never move into them.
+        for q in range(0,nt):
+            T0_ket_old = np.copy(T0_ket)
+            T1_ket_old = np.copy(T1_ket)
+            T2_ket_old = np.copy(T2_ket)
+            T0_bra_old = np.copy(T0_bra)
+            T1_bra_old = np.copy(T1_bra)
+            T2_bra_old = np.copy(T2_bra)
+
+            if q < no:
+                # Reference update, q_alpha and q_beta of K' (Eq. SA_BetaScaleOcc_a).
+                T0_ket = U[q,q]**2 * T0_ket_old
+                T0_bra = L[q,q]**2 * T0_bra_old
+
+                # Singles update.
+                for i in range(0,no-nf):
+                    if i + nf != q:
+                        # (q_alpha and q_beta of K', Eq. SA_BetaScaleOccSingles_a)
+                        T1_ket[i,:] = U[q,q]**2 * T1_ket_old[i,:]
+                        T1_bra[i,:] = L[q,q]**2 * T1_bra_old[i,:]
+                    elif i + nf == q:
+                        # (q_alpha not of K', q_beta of K', Eq. SA_BetaScaleOccSingles_b)
+                        T1_ket[i,:] = T1_ket_old[i,:]
+                        T1_bra[i,:] = T1_bra_old[i,:]
+                        for s in range(nf,q):
+                            T1_ket[i,:] -= U[s,q] * T1_ket_old[s-nf,:]
+                            T1_bra[i,:] -= L[q,s] * T1_bra_old[s-nf,:]
+                        T1_ket[i,:] *= U[q,q]
+                        T1_bra[i,:] *= L[q,q]
+
+                # Doubles update.
+                for i in range(0,no-nf):
+                    for j in range(0,no-nf):
+                        if i + nf != q and j + nf != q:
+                            # (q_alpha and q_beta of K', Eq. SA_BetaScaleOccAB_a)
+                            T2_ket[i,j,:,:] = U[q,q]**2 * T2_ket_old[i,j,:,:]
+                            T2_bra[i,j,:,:] = L[q,q]**2 * T2_bra_old[i,j,:,:]
+                        elif i + nf == q and j + nf != q:
+                            # (q_alpha not of K', q_beta of K', Eq. SA_BetaScaleOccAB_b)
+                            T2_ket[i,j,:,:] = T2_ket_old[i,j,:,:]
+                            T2_bra[i,j,:,:] = T2_bra_old[i,j,:,:]
+                            for s in range(nf,q):
+                                T2_ket[i,j,:,:] -= U[s,q] * T2_ket_old[s-nf,j,:,:]
+                                T2_bra[i,j,:,:] -= L[q,s] * T2_bra_old[s-nf,j,:,:]
+                            T2_ket[i,j,:,:] *= U[q,q]
+                            T2_bra[i,j,:,:] *= L[q,q]
+                        elif i + nf != q and j + nf == q:
+                            # (q_alpha of K', q_beta not of K', Eq. SA_BetaAB_a)
+                            T2_ket[i,j,:,:] = T2_ket_old[i,j,:,:]
+                            T2_bra[i,j,:,:] = T2_bra_old[i,j,:,:]
+                            for s in range(nf,q):
+                                T2_ket[i,j,:,:] -= U[s,q] * T2_ket_old[i,s-nf,:,:]
+                                T2_bra[i,j,:,:] -= L[q,s] * T2_bra_old[i,s-nf,:,:]
+                            T2_ket[i,j,:,:] *= U[q,q]
+                            T2_bra[i,j,:,:] *= L[q,q]
+                        elif i + nf == q and j + nf == q:
+                            # (q_alpha and q_beta not of K', Eq. SA_BetaAB_b)
+                            T2_ket[i,j,:,:] = T2_ket_old[i,j,:,:]
+                            T2_bra[i,j,:,:] = T2_bra_old[i,j,:,:]
+                            for s in range(nf,q):
+                                T2_ket[i,j,:,:] -= U[s,q] * T2_ket_old[s-nf,j,:,:]
+                                T2_bra[i,j,:,:] -= L[q,s] * T2_bra_old[s-nf,j,:,:]
+                                T2_ket[i,j,:,:] -= U[s,q] * T2_ket_old[i,s-nf,:,:]
+                                T2_bra[i,j,:,:] -= L[q,s] * T2_bra_old[i,s-nf,:,:]
+                                for s_prime in range(nf,q):
+                                    T2_ket[i,j,:,:] += U[s,q] * U[s_prime,q] * T2_ket_old[s_prime-nf,s-nf,:,:]
+                                    T2_bra[i,j,:,:] += L[q,s] * L[q,s_prime] * T2_bra_old[s_prime-nf,s-nf,:,:]
+
+            elif q >= no:
+                Q = q - no
+                # Reference update, q_alpha and q_beta not of K' (Eq. SA_BetaRef_a).
+                for s in range(nf,no):
+                    T0_ket += 2 * U[s,q] * T1_ket_old[s-nf,Q]
+                    T0_bra += 2 * L[q,s] * T1_bra_old[s-nf,Q]
+                    for s_prime in range(nf,no):
+                        T0_ket += U[s,q] * U[s_prime,q] * T2_ket_old[s_prime-nf,s-nf,Q,Q]
+                        T0_bra += L[q,s] * L[q,s_prime] * T2_bra_old[s_prime-nf,s-nf,Q,Q]
+
+                # Singles update.
+                for a in range(0,nv):
+                    if a == Q:
+                        # (q_alpha of K', q_beta not of K', Eq. SA_BetaA_a)
+                        for s in range(nf,no):
+                            T1_ket[:,a] += U[s,q] * T2_ket_old[:,s-nf,Q,Q]
+                            T1_bra[:,a] += L[q,s] * T2_bra_old[:,s-nf,Q,Q]
+                        T1_ket[:,a] *= U[q,q]
+                        T1_bra[:,a] *= L[q,q]
+                    elif a != Q:
+                        # (q_alpha and q_beta not of K', Eq. SA_BetaA_b)
+                        for s in range(0,q):
+                            A = no + a
+                            if nf <= s < no:
+                                # (s occ)
+                                T1_ket[:,a] += U[s,q] * (2 * T2_ket_old[:,s-nf,a,Q] - T2_ket_old[:,s-nf,Q,a])
+                                T1_bra[:,a] += L[q,s] * (2 * T2_bra_old[:,s-nf,a,Q] - T2_bra_old[:,s-nf,Q,a])
+                                if A < q:
+                                    # (s occ and s' = a vir)
+                                    T1_ket[:,a] += U[s,q] * U[A,q] * T2_ket_old[:,s-nf,Q,Q]
+                                    T1_bra[:,a] += L[q,s] * L[q,A] * T2_bra_old[:,s-nf,Q,Q]
+                            if s == A:
+                                # (s vir)
+                                T1_ket[:,a] += U[s,q] * T1_ket_old[:,Q]
+                                T1_bra[:,a] += L[q,s] * T1_bra_old[:,Q]
+
+                # Doubles update.
+                for a in range(0,nv):
+                    for b in range(0,nv):
+                        A = no + a
+                        B = no + b
+                        if a == Q and b == Q:
+                            # (q_alpha and q_beta of K', Eq. SA_BetaScaleVirDoubles_a)
+                            T2_ket[:,:,a,b] = U[q,q]**2 * T2_ket_old[:,:,a,b]
+                            T2_bra[:,:,a,b] = L[q,q]**2 * T2_bra_old[:,:,a,b]
+                        elif a == Q and b != Q:
+                            # (q_alpha of K', q_beta not of K', Eq. SA_BetaAB_a)
+                            if B < q:
+                                T2_ket[:,:,a,b] += U[B,q] * T2_ket_old[:,:,Q,Q]
+                                T2_bra[:,:,a,b] += L[q,B] * T2_bra_old[:,:,Q,Q]
+                            T2_ket[:,:,a,b] *= U[q,q]
+                            T2_bra[:,:,a,b] *= L[q,q]
+                        elif a != Q and b == Q:
+                            # (q_alpha not of K', q_beta of K', Eq. SA_BetaScaleVirDoubles_b)
+                            if A < q:
+                                T2_ket[:,:,a,b] += U[A,q] * T2_ket_old[:,:,Q,Q]
+                                T2_bra[:,:,a,b] += L[q,A] * T2_bra_old[:,:,Q,Q]
+                            T2_ket[:,:,a,b] *= U[q,q]
+                            T2_bra[:,:,a,b] *= L[q,q]
+                        elif a != Q and b != Q:
+                            # (q_alpha and q_beta not of K', Eq. SA_BetaAB_b)
+                            if A < q:
+                                T2_ket[:,:,a,b] += U[A,q] * T2_ket_old[:,:,Q,b]
+                                T2_bra[:,:,a,b] += L[q,A] * T2_bra_old[:,:,Q,b]
+                            if B < q:
+                                T2_ket[:,:,a,b] += U[B,q] * T2_ket_old[:,:,a,Q]
+                                T2_bra[:,:,a,b] += L[q,B] * T2_bra_old[:,:,a,Q]
+                            if A < q and B < q:
+                                T2_ket[:,:,a,b] += U[A,q] * U[B,q] * T2_ket_old[:,:,Q,Q]
+                                T2_bra[:,:,a,b] += L[q,A] * L[q,B] * T2_bra_old[:,:,Q,Q]
+
+        bra_T_list_lu = [T0_bra, T1_bra, T2_bra]
+        ket_T_list_lu = [T0_ket, T1_ket, T2_ket]
+
+        return bra_T_list_lu, ket_T_list_lu
+
+
+
+    def contract_spatial_doubles(self, bra_T2, ket_T2):
+        """Contract closed-shell doubles coefficients as 2 sum c_ijab d_ijab - sum c_ijab d_ijba."""
+        return 2 * oe.contract('ijab,ijab->', bra_T2, ket_T2) - oe.contract('ijab,ijba->', bra_T2, ket_T2)
+
+
+
+    def compute_spatial_aats_LU(self, alpha, beta, normalization='full'):
+        """Compute one AAT element (alpha, beta) in the spatial orbital basis
+        using a biorthonormal representation of the perturbed orbitals
+        obtained by an LU factorization.
+
+        Sums all determinant contributions (HF, singles, doubles) appropriate
+        for the method specified in ``parameters['method']``.
+
+        Parameters
+        ----------
+        alpha : int
+            Nuclear displacement index (0 to 3*natom - 1).
+        beta : int
+            Magnetic field direction index (0, 1, or 2).
+        normalization : {'full', 'intermediate'}, optional
+            Wavefunction normalization convention (default ``'full'``).
+
+        Returns
+        -------
+        float
+            The imaginary part of the central-difference AAT element.
+        """
+        t0 = time.time()
+        # Setting up normalization factors.
+        N, N_np, N_nn, N_mp, N_mn = self.compute_spatial_normalization(alpha, beta, normalization)
+
+        # Setting up t-amplitude derivatives.
+        dT_dR = []
+        dT_dH = []
+        T_bra = []
+        T_ket = []
+
+        for x in range(3):
+            dT_dR.append(np.conjugate(self.nuc_pos_T[alpha][x] - self.nuc_neg_T[alpha][x]))
+            dT_dH.append(self.mag_pos_T[beta][x] - self.mag_neg_T[beta][x])
+            T_bra.append(np.conjugate(self.unperturbed_T[x]))
+            T_ket.append(self.unperturbed_T[x])
+
+        # Setting up arrays for MP2 and CID with empty singles.
+        nf = self.nfzc
+        no = self.ndocc
+        nv = self.nbf - self.ndocc
+
+        if np.ndim(dT_dR[1]) == 0:
+            dT_dR[1] = np.zeros((no-nf,nv))
+        if np.ndim(dT_dH[1]) == 0:
+            dT_dH[1] = np.zeros((no-nf,nv))
+
+        # Move the perturbation from the overlap matrix to the determinant coefficients by LU decomposition.
+        T_nump_bra, T_nump_ket = self.convert_spatial_coefficients(self.overlap_up[beta], dT_dR, T_ket)
+        T_numn_bra, T_numn_ket = self.convert_spatial_coefficients(self.overlap_un[beta], dT_dR, T_ket)
+
+        T_npmu_bra, T_npmu_ket = self.convert_spatial_coefficients(self.overlap_pu[alpha], T_bra, dT_dH)
+        T_nnmu_bra, T_nnmu_ket = self.convert_spatial_coefficients(self.overlap_nu[alpha], T_bra, dT_dH)
+
+        T_npmp_bra, T_npmp_ket = self.convert_spatial_coefficients(self.overlap_pp[alpha][beta], T_bra, T_ket)
+        T_npmn_bra, T_npmn_ket = self.convert_spatial_coefficients(self.overlap_pn[alpha][beta], T_bra, T_ket)
+        T_nnmp_bra, T_nnmp_ket = self.convert_spatial_coefficients(self.overlap_np[alpha][beta], T_bra, T_ket)
+        T_nnmn_bra, T_nnmn_ket = self.convert_spatial_coefficients(self.overlap_nn[alpha][beta], T_bra, T_ket)
+
+        # Compute the HF term of the AATs.
+        I_00 = dT_dR[0] * dT_dH[0] * N * N
+        I_00 += T_nump_bra[0] * T_nump_ket[0] * N * N_mp - T_numn_bra[0] * T_numn_ket[0] * N * N_mn
+        I_00 += T_npmu_bra[0] * T_npmu_ket[0] * N_np * N - T_nnmu_bra[0] * T_nnmu_ket[0] * N_nn * N
+        I_00 += T_npmp_bra[0] * T_npmp_ket[0] * N_np * N_mp - T_npmn_bra[0] * T_npmn_ket[0] * N_np * N_mn - T_nnmp_bra[0] * T_nnmp_ket[0] * N_nn * N_mp + T_nnmn_bra[0] * T_nnmn_ket[0] * N_nn * N_mn
+
+        if self.parameters['method'] != 'RHF':
+            # Add singles contribution (for all methods). The factor of 2 sums the alpha and beta singles.
+            I_SS =  2 * oe.contract('ia,ia->', dT_dR[1], dT_dH[1]) * N * N
+            I_SS += 2 * (oe.contract('ia,ia->', T_nump_bra[1], T_nump_ket[1]) * N * N_mp - oe.contract('ia,ia->', T_numn_bra[1], T_numn_ket[1]) * N * N_mn)
+            I_SS += 2 * (oe.contract('ia,ia->', T_npmu_bra[1], T_npmu_ket[1]) * N_np * N - oe.contract('ia,ia->', T_nnmu_bra[1], T_nnmu_ket[1]) * N_nn * N)
+            I_SS += 2 * (oe.contract('ia,ia->', T_npmp_bra[1], T_npmp_ket[1]) * N_np * N_mp - oe.contract('ia,ia->', T_npmn_bra[1], T_npmn_ket[1]) * N_np * N_mn - oe.contract('ia,ia->', T_nnmp_bra[1], T_nnmp_ket[1]) * N_nn * N_mp + oe.contract('ia,ia->', T_nnmn_bra[1], T_nnmn_ket[1]) * N_nn * N_mn)
+
+            # Add doubles contribution (for all methods). The alpha-beta, alpha-alpha, and beta-beta blocks sum to 2 ijab,ijab - ijab,ijba.
+            I_DD =  self.contract_spatial_doubles(dT_dR[2], dT_dH[2]) * N * N
+            I_DD += self.contract_spatial_doubles(T_nump_bra[2], T_nump_ket[2]) * N * N_mp - self.contract_spatial_doubles(T_numn_bra[2], T_numn_ket[2]) * N * N_mn
+            I_DD += self.contract_spatial_doubles(T_npmu_bra[2], T_npmu_ket[2]) * N_np * N - self.contract_spatial_doubles(T_nnmu_bra[2], T_nnmu_ket[2]) * N_nn * N
+            I_DD += self.contract_spatial_doubles(T_npmp_bra[2], T_npmp_ket[2]) * N_np * N_mp - self.contract_spatial_doubles(T_npmn_bra[2], T_npmn_ket[2]) * N_np * N_mn - self.contract_spatial_doubles(T_nnmp_bra[2], T_nnmp_ket[2]) * N_nn * N_mp + self.contract_spatial_doubles(T_nnmn_bra[2], T_nnmn_ket[2]) * N_nn * N_mn
+        else:
+            I_SS = 0
+            I_DD = 0
+
+        I = I_00 + I_DD + I_SS
+
+        t1 = time.time()
+        print(f"AAT element computed in {t1-t0} seconds by LU decomposition.")
+
+        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

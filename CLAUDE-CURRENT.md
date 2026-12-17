@@ -2,6 +2,99 @@
 
 Current status and open items. Newest first; dates absolute.
 
+## 2026-12-17 -- Spatial LU AATs added (branch `lu`, committed 70477da)
+
+`aats.py` gains `compute_spatial_aats_LU`, `convert_spatial_coefficients`,
+`compute_spatial_normalization`, and `contract_spatial_doubles`, mirroring the SO
+LU pair. The update transcribes the red spatial lines of §1.3.4 of the notes
+(`T1 = d~_i^a`, `T2 = 4 d~_ij^ab`). Checked elementwise against
+`convert_SO_coefficients` on random complex closed-shell coefficients (to 4e-15,
+frozen core 0/1/2), and seven deliberate mistakes were all caught. On H2O/STO-3G,
+same inputs, intermediate normalization, it matches the spatial determinant route
+to ~2e-15 for CISD, and for MP2/CID once the cross terms below are included.
+
+### TO-DO
+
+- [x] 2026-12-17: reference-doubles cross terms (`I_0D`, `I_D0`) moved out of the
+      `method == 'CISD'` branches of `compute_spatial_aats`, so MP2 and CID include
+      them. Intermediate normalization now matches spatial LU to <= 5e-15 for MP2,
+      CID, CISD, frozen core on and off.
+- [x] 2026-12-17: `compute_spatial_aats` normalization rewritten to the SO/LU form
+      (raw amplitudes, one N per side of each overlap). Chosen for clarity: the old
+      placement converged to the analytic AATs equally well (H2O and H2O2/STO-3G,
+      error/h^2 within 1%). Spatial LU and spatial determinant now agree to <= 3e-15
+      with full and intermediate normalization, MP2/CID/CISD, frozen core on and off.
+- [x] 2026-12-17: single-wavefunction check (one spatial solve, amplitudes and
+      overlaps converted exactly to spin orbitals): spatial det, spatial LU, SO LU
+      agree to <= 3e-15 on H2O/STO-3G, MP2/CID/CISD, frozen core on/off, both
+      normalizations; adding the SO determinant route on (H2)2/STO-3G (4 elements per
+      method, no core) agrees to <= 9e-14. Separate `X` and `X_SO` solves agree only to
+      convergence. Script: job tmp `single_wavefunction.py` (not kept in the repo).
+- [ ] Neither LU caller supports RHF: `AAT.__init__` builds the `up/un/pu/nu`
+      overlaps only for non-RHF methods.
+- [x] 2026-12-17: analytic CID/CISD AATs and CID/CISD VG APTs now honor
+      `normalization='intermediate'`. The density normalization is `N_density`, so it
+      no longer overwrites the requested `N` (`analytic_aats.py` CISD and CID,
+      `analytic_apts.py` CID); `compute_CISD_APTs_VG` had no intermediate branch at all
+      and now has one. Covered by 8 new tests (H2O/STO-3G, frozen core on/off) in
+      `test_020`, `021`, `025`, `026` against finite difference; all 8 fail on the old
+      code. `'full'` unchanged (existing 48 analytic tests pass).
+- [x] 2026-12-17: `vg_apts_fd.py:compute_spatial_vg_apts` given the same two changes
+      as `compute_spatial_aats` (cross terms out of the CISD branch; raw amplitudes with
+      one N per side of each overlap). Agrees with analytic VG APTs to ~3e-7 for
+      MP2/CID/CISD, frozen core on/off, both normalizations; `test_012`, `test_014`
+      pass. The 4 intermediate VG APT references in `test_025`/`026` were regenerated
+      from the fixed route (CID moved by 2e-8).
+- [x] 2026-12-17: LU AAT tests added to `test_011_AAT.py` (committed af5ef79):
+      identity overlap leaves coefficients unchanged; conversion equals the brute-force
+      determinant-pair overlap (random complex, 5 sizes incl. frozen core) and spatial
+      rebuilds SO elementwise; H2O/STO-3G spatial LU and SO LU equal the spatial
+      determinant route to 1e-12 (MP2/CID/CISD x frozen core x both normalizations);
+      SO LU equals the SO determinant route on (H2)2, 4 largest elements (`slow`,
+      ~150 s per method). 12 of 12 mutations caught. Committed 2026-12-17.
+- [x] 2026-12-17: RHF on both LU routes. `__init__` builds `overlap_uu/up/un/pu/nu` for
+      every method; both conversions fill empty doubles with zeros; new
+      `AAT.spin_orbital_overlap` writes RHF's spatial overlaps in spin orbitals for the SO
+      LU caller and raises for a correlated spatial method. Tests: RHF conversion gives
+      the occupied-block determinant, `spin_orbital_overlap` by hand, H2O RHF LU routes
+      vs both determinant routes. 4 of 4 mutations caught.
+
+## 2026-11-09 -- LU factorization in utils (branch `lu`)
+
+`utils.lu_factorization(A)` factors an overlap matrix as `A = L U` with no row or
+column swapping. Inner-loop index fixed (elimination starts at row `C+1`); `L` and
+`U` take `np.result_type(A, float)` so complex overlaps keep their imaginary part
+and integer input is not rounded. Checked by hand only, not by a test file: real
+5x5, complex 5x5, and `[[4,3],[6,3]]` -> `L = [[1,0],[1.5,1]]`,
+`U = [[4,3],[0,-1.5]]`.
+
+### TO-DO
+
+- [ ] Test `lu_factorization` through the CCSD AAT work, by user decision. Cover a
+      complex overlap there, since that is where the real-only `L` bug would have
+      shown.
+
+## 2026-12-07 -- Plan: CI AATs through biorthonormal orbitals (branch `lu`)
+
+The user is implementing this, mostly by hand, on branch `lu`. Derivation:
+`~/Documents/Notes/ccsd_finite_difference_aat/theory_fin_diff.tex` (§1.3.3 spin
+orbital, §1.3.4 spatial, red lines are code-ready).
+
+- Keep the `AAT` class; its `__init__` already builds every overlap matrix needed.
+- One LU factorization and one amplitude conversion per bra-ket overlap matrix
+  (`pp`, `pn`, `np`, `nn` per element, plus `pu`, `nu`, `up`, `un`); converted
+  amplitudes are not shared between pairs.
+- One update function serves bra and ket: the bra uses `L.T` (plain transpose)
+  where the ket uses `U`. Separate spin-orbital and spatial versions.
+- New AAT methods sit beside `compute_SO_aats` / `compute_spatial_aats`, which stay
+  as the reference the new route must reproduce.
+
+### TO-DO
+
+- [ ] Guard against a small `|U_qq|` (no row swapping in the LU). Deferred by the
+      user: the same failure (orbitals swapping order between displaced points)
+      also affects the phase correction, so handle both together later.
+
 ## 2026-11-09 -- Python 3.10 dropped
 
 CI on Python 3.10 (Ubuntu and macOS) failed at `import psi4` from 2026-10-18 on:
@@ -64,3 +157,16 @@ dropped prefactors, wrong swap axes, stale G dressing) were all killed by
 - `aats.py` normalisation `N = 1/sqrt(t0^2 + <t1|t1> + (1/4)<t2|t2>)` is CI-style
   intermediate normalisation and does **not** apply to CC. The FD AAT code will need
   a CC-specific branch. See the CCSD section of `CLAUDE.md`.
+
+## 2026-12-17 -- Decisions for the AAT / VG APT consolidation (not started)
+
+- Finite difference first, analytic second. Rename everywhere (no wrapper names kept).
+- A perturbation description carries: parameter key (`F_mag`/`F_mom`), AO operator
+  (-1/2 angular momentum / -nabla), the tensor constant (1 for AAT, 2 for VG APT, from
+  the definitions in `lgoi_hf_vcd/theory.tex` lines 51 and 117; the step factor
+  1/(4 h_R h_field) is shared), and the nuclear term.
+- Nuclear term: one routine computes both parts and returns electronic and nuclear
+  separately (user's choice, 2026-12-17); `vcd.py` and `analytic_apts.py` stop adding
+  them in their own places.
+- CPHF: fully general -- real/imaginary character and whether the perturbation moves the
+  basis functions become properties of the perturbation, not signs passed at each call.
