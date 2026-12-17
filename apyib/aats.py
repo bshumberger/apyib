@@ -9,6 +9,7 @@ import gc
 import opt_einsum as oe
 from apyib.utils import compute_mo_overlap
 from apyib.utils import compute_so_overlap
+from apyib.utils import lu_factorization
 from apyib.hamiltonian import Hamiltonian
 from apyib.energy import energy
 from apyib.hf_wfn import hf_wfn
@@ -1104,6 +1105,261 @@ class AAT(object):
         print(f"AAT element computed in {t1-t0} seconds.")
 
         return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+
+
+################## New Code ################
+
+    def convert_SO_coefficients(self, overlap, bra_T_list, ket_T_list):
+        """ Compute determinant coefficients in a biorthonormal basis using the LU factorization. """
+        # Setting up occupied and virtual spaces.
+        nf = 2 * self.nfzc
+        no = 2 * self.ndocc
+        nv = 2 * self.nbf - 2 * self.ndocc
+        nt = 2 * self.nbf
+
+        # Obtain overlap and amplitudes.
+        S = np.copy(overlap)
+
+        # Perform LU factorization.
+        L, U = lu_factorization(S)
+
+        # Obtain amplitudes.
+        number_type = np.result_type(L, U, *bra_T_list[:3], *ket_T_list[:3])
+        T0_bra = np.array(bra_T_list[0], dtype=number_type)
+        T1_bra = np.array(bra_T_list[1], dtype=number_type)
+        T2_bra = np.array(bra_T_list[2], dtype=number_type)
+
+        T0_ket = np.array(ket_T_list[0], dtype=number_type)
+        T1_ket = np.array(ket_T_list[1], dtype=number_type)
+        T2_ket = np.array(ket_T_list[2], dtype=number_type)
+
+        # Setting up arrays for MP2 and CID with empty singles.
+        if np.ndim(T1_bra) == 0:
+            T1_bra = np.zeros((no-nf,nv), dtype=number_type)
+        if np.ndim(T1_ket) == 0:
+            T1_ket = np.zeros((no-nf,nv), dtype=number_type)
+
+        # Update coefficients one orbital at a time.
+        # Amplitude rows exclude the frozen core, so occupied spin orbital q is row q - nf. Core orbitals are never holes,
+        # so their steps (q < nf) only scale by U[q,q], and holes never move into them.
+        for q in range(0,nt):
+            if q < no:
+                # Singles update.
+                for i in range(0,no-nf):
+                    if i + nf == q:
+                        for s in range(nf,q):
+                            # (not of K')
+                            T1_ket[i,:] -= U[s,q] * T1_ket[s-nf,:]
+                            T1_bra[i,:] -= L[q,s] * T1_bra[s-nf,:]
+
+                # Doubles update.
+                for i in range(0,no-nf):
+                    for j in range(0,no-nf):
+                        if i + nf == q:
+                            for s in range(nf,q):
+                                # (not of K')
+                                T2_ket[i,j,:,:] -= U[s,q] * T2_ket[s-nf,j,:,:]
+                                T2_bra[i,j,:,:] -= L[q,s] * T2_bra[s-nf,j,:,:]
+                        if j + nf == q:
+                            for s in range(nf,q):
+                                # (not of K')
+                                T2_ket[i,j,:,:] -= U[s,q] * T2_ket[i,s-nf,:,:]
+                                T2_bra[i,j,:,:] -= L[q,s] * T2_bra[i,s-nf,:,:]
+
+            elif q >= no:
+                Q = q - no
+                # Reference update (not of K').
+                for s in range(nf,no):
+                        T0_ket += U[s,q] * T1_ket[s-nf,Q]
+                        T0_bra += L[q,s] * T1_bra[s-nf,Q]
+
+                # Singles update.
+                for a in range(0,nv):
+                    if a != Q:
+                        for s in range(0,q):
+                            S = s - no
+                            if nf <= s < no:
+                                # (not of K' with q vir and s occ)
+                                T1_ket[:,a] += U[s,q] * T2_ket[:,s-nf,a,Q]     # Excluding factor of 4 in notes since T2 carries prefactor of 1/4.
+                                T1_bra[:,a] += L[q,s] * T2_bra[:,s-nf,a,Q]     # Excluding factor of 4 in notes since T2 carries prefactor of 1/4.
+                            if a == S:
+                                # (not of K' with q vir and s vir)
+                                T1_ket[:,a] += U[s,q] * T1_ket[:,Q]
+                                T1_bra[:,a] += L[q,s] * T1_bra[:,Q]
+                    elif a == Q:
+                        # (of K')
+                        T1_ket[:,a] *= U[q,q]
+                        T1_bra[:,a] *= L[q,q]
+
+                # Doubles update.
+                for a in range(0,nv):
+                    for b in range(0,nv):
+                        if a == Q or b == Q:
+                            # (of K')
+                            T2_ket[:,:,a,b] *= U[q,q]
+                            T2_bra[:,:,a,b] *= L[q,q]
+                        if a != Q and b != Q:
+                            for s in range(0,q):
+                                S = s - no
+                                if a == S:
+                                    # (not of K')
+                                    T2_ket[:,:,a,b] += U[s,q] * T2_ket[:,:,Q,b]
+                                    T2_bra[:,:,a,b] += L[q,s] * T2_bra[:,:,Q,b]
+                                if b == S:
+                                    T2_ket[:,:,a,b] += U[s,q] * T2_ket[:,:,a,Q]
+                                    T2_bra[:,:,a,b] += L[q,s] * T2_bra[:,:,a,Q]
+
+            # Updates for q of K' in the occupied space such that the previous updates were done on the q-1 step.
+            if q < no:
+                # Reference update (of K').
+                T0_ket *= U[q,q]
+                T0_bra *= L[q,q]
+
+                # Singles update.
+                for i in range(0,no-nf):
+                    if i + nf != q:
+                        # (of K')
+                        T1_ket[i,:] *= U[q,q]
+                        T1_bra[i,:] *= L[q,q]
+
+                # Doubles update.
+                for i in range(0,no-nf):
+                    for j in range(0,no-nf):
+                        if i + nf != q and j + nf != q:
+                            # (of K')
+                            T2_ket[i,j,:,:] *= U[q,q]
+                            T2_bra[i,j,:,:] *= L[q,q]
+
+        bra_T_list_lu = [T0_bra, T1_bra, T2_bra]
+        ket_T_list_lu = [T0_ket, T1_ket, T2_ket]
+
+        return bra_T_list_lu, ket_T_list_lu
+
+
+
+    def compute_SO_aats_LU(self, alpha, beta, normalization='full'):
+        """Compute one AAT element (alpha, beta) in the spin-orbital basis
+        using a biorthonormal representation of the perturbed orbitals
+        obtained by and LU factorization.
+
+        Sums all determinant contributions (HF, singles, doubles) appropriate
+        for the method specified in ``parameters['method']``.
+
+        Parameters
+        ----------
+        alpha : int
+            Nuclear displacement index (0 to 3*natom - 1).
+        beta : int
+            Magnetic field direction index (0, 1, or 2).
+        normalization : {'full', 'intermediate'}, optional
+            Wavefunction normalization convention (default ``'full'``).
+
+        Returns
+        -------
+        float
+            The imaginary part of the central-difference AAT element.
+        """
+        t0 = time.time()
+        # Setting up normalization factors.
+        N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
+
+        # Setting up t-amplitude derivatives.
+        dT_dR = []
+        dT_dH = []
+        T_bra = []
+        T_ket = []
+
+        for x in range(3):
+            dT_dR.append(np.conjugate(self.nuc_pos_T[alpha][x] - self.nuc_neg_T[alpha][x]))
+            dT_dH.append(self.mag_pos_T[beta][x] - self.mag_neg_T[beta][x])
+            T_bra.append(np.conjugate(self.unperturbed_T[x]))
+            T_ket.append(self.unperturbed_T[x])
+
+        # Setting up arrays for MP2 and CID with empty singles.
+        nf = 2 * self.nfzc
+        no = 2 * self.ndocc
+        nv = 2 * self.nbf - 2 * self.ndocc
+
+        if np.ndim(dT_dR[1]) == 0:
+            dT_dR[1] = np.zeros((no-nf,nv))
+        if np.ndim(dT_dH[1]) == 0:
+            dT_dH[1] = np.zeros((no-nf,nv))
+
+        # Move the perturbation from the overlap matrix to the determinant coefficients by LU decomposition.
+        T_nump_bra, T_nump_ket = self.convert_SO_coefficients(self.overlap_up[beta], dT_dR, T_ket)
+        T_numn_bra, T_numn_ket = self.convert_SO_coefficients(self.overlap_un[beta], dT_dR, T_ket)
+
+        T_npmu_bra, T_npmu_ket = self.convert_SO_coefficients(self.overlap_pu[alpha], T_bra, dT_dH)
+        T_nnmu_bra, T_nnmu_ket = self.convert_SO_coefficients(self.overlap_nu[alpha], T_bra, dT_dH)
+
+        T_npmp_bra, T_npmp_ket = self.convert_SO_coefficients(self.overlap_pp[alpha][beta], T_bra, T_ket)
+        T_npmn_bra, T_npmn_ket = self.convert_SO_coefficients(self.overlap_pn[alpha][beta], T_bra, T_ket)
+        T_nnmp_bra, T_nnmp_ket = self.convert_SO_coefficients(self.overlap_np[alpha][beta], T_bra, T_ket)
+        T_nnmn_bra, T_nnmn_ket = self.convert_SO_coefficients(self.overlap_nn[alpha][beta], T_bra, T_ket)
+
+        # Compute the HF term of the AATs.
+        I_00 = dT_dR[0] * dT_dH[0] * N * N
+        I_00 += T_nump_bra[0] * T_nump_ket[0] * N * N_mp - T_numn_bra[0] * T_numn_ket[0] * N * N_mn
+        I_00 += T_npmu_bra[0] * T_npmu_ket[0] * N_np * N - T_nnmu_bra[0] * T_nnmu_ket[0] * N_nn * N
+        I_00 += T_npmp_bra[0] * T_npmp_ket[0] * N_np * N_mp - T_npmn_bra[0] * T_npmn_ket[0] * N_np * N_mn - T_nnmp_bra[0] * T_nnmp_ket[0] * N_nn * N_mp + T_nnmn_bra[0] * T_nnmn_ket[0] * N_nn * N_mn
+
+        if self.parameters['method'] != 'RHF':
+            # Add singles contribution (for all methods).
+            I_SS =  oe.contract('ia,ia->', dT_dR[1], dT_dH[1]) * N * N
+            I_SS += oe.contract('ia,ia->', T_nump_bra[1], T_nump_ket[1]) * N * N_mp - oe.contract('ia,ia->', T_numn_bra[1], T_numn_ket[1]) * N * N_mn 
+            I_SS += oe.contract('ia,ia->', T_npmu_bra[1], T_npmu_ket[1]) * N_np * N - oe.contract('ia,ia->', T_nnmu_bra[1], T_nnmu_ket[1]) * N_nn * N
+            I_SS += oe.contract('ia,ia->', T_npmp_bra[1], T_npmp_ket[1]) * N_np * N_mp - oe.contract('ia,ia->', T_npmn_bra[1], T_npmn_ket[1]) * N_np * N_mn - oe.contract('ia,ia->', T_nnmp_bra[1], T_nnmp_ket[1]) * N_nn * N_mp + oe.contract('ia,ia->', T_nnmn_bra[1], T_nnmn_ket[1]) * N_nn * N_mn
+
+            # Add doubles contribution (for all methods).
+            I_DD =  0.25 * (oe.contract('ijab,ijab->', dT_dR[2], dT_dH[2]) * N * N)
+            I_DD += 0.25 * (oe.contract('ijab,ijab->', T_nump_bra[2], T_nump_ket[2]) * N * N_mp - oe.contract('ijab,ijab->', T_numn_bra[2], T_numn_ket[2]) * N * N_mn)
+            I_DD += 0.25 * (oe.contract('ijab,ijab->', T_npmu_bra[2], T_npmu_ket[2]) * N_np * N - oe.contract('ijab,ijab->', T_nnmu_bra[2], T_nnmu_ket[2]) * N_nn * N)
+            I_DD += 0.25 * (oe.contract('ijab,ijab->', T_npmp_bra[2], T_npmp_ket[2]) * N_np * N_mp - oe.contract('ijab,ijab->', T_npmn_bra[2], T_npmn_ket[2]) * N_np * N_mn - oe.contract('ijab,ijab->', T_nnmp_bra[2], T_nnmp_ket[2]) * N_nn * N_mp + oe.contract('ijab,ijab->', T_nnmn_bra[2], T_nnmn_ket[2]) * N_nn * N_mn)
+        else:
+            I_SS = 0
+            I_DD = 0
+
+        I = I_00 + I_DD + I_SS
+
+        t1 =time.time()
+        print(f"AAT element computed in {t1-t0} seconds by LU decomposition.")
+
+        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
