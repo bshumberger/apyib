@@ -410,11 +410,12 @@ class analytic_derivative(AnalyticDerivative):
         U_H = []
 
         # Compute OPD and TPD matrices for use in computing the energy gradient.
-        # Compute normalize amplitudes.
-        N = 1 / np.sqrt(1**2 + 2*oe.contract('ia,ia->', np.conjugate(t1), t1) + oe.contract('ijab,ijab->', np.conjugate(t2), 2*t2-t2.swapaxes(2,3)))
-        t0_n = N.copy()
-        t1_n = t1 * N
-        t2_n = t2 * N
+        # Compute normalize amplitudes. The densities always use the full normalization, under their own name so the
+        # requested N above still reaches the AAT terms.
+        N_density = 1 / np.sqrt(1**2 + 2*oe.contract('ia,ia->', np.conjugate(t1), t1) + oe.contract('ijab,ijab->', np.conjugate(t2), 2*t2-t2.swapaxes(2,3)))
+        t0_n = N_density.copy()
+        t1_n = t1 * N_density
+        t2_n = t2 * N_density
 
         # Build the CISD one-particle density matrix (OPD) in the MO basis from
         # the normalized reference/singles/doubles amplitudes (t0_n, t1_n, t2_n).
@@ -1115,10 +1116,11 @@ class analytic_derivative(AnalyticDerivative):
         U_H = []
 
         # Compute OPD and TPD matrices for use in computing the energy gradient.
-        # Compute normalize amplitudes.
-        N = 1 / np.sqrt(1**2 + oe.contract('ijab,ijab->', np.conjugate(t2), 2*t2-t2.swapaxes(2,3)))
-        t0_n = N.copy()
-        t2_n = t2 * N
+        # Compute normalize amplitudes. The densities always use the full normalization, under their own name so the
+        # requested N above still reaches the AAT terms.
+        N_density = 1 / np.sqrt(1**2 + oe.contract('ijab,ijab->', np.conjugate(t2), 2*t2-t2.swapaxes(2,3)))
+        t0_n = N_density.copy()
+        t2_n = t2 * N_density
 
         # Build OPD.
         D_pq = np.zeros_like(F)

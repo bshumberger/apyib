@@ -305,3 +305,71 @@ def test_cid_analytic_vg_apt_h2o_631Gs_non_canonical_fc():
     vg_apt = analytic_derivative.compute_CID_APTs_VG(normalization='full', orbitals='non-canonical')
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
+
+
+def test_cid_analytic_vg_apt_h2o_STO_3G_intermediate():
+    # Intermediate normalization must reach every term. The analytic CI routines once overwrote the requested N
+    # with the full one used for the densities, which this case catches (an error of ~2e-2).
+    parameters = {'geom': moldict["H2O"],
+                  'basis': 'STO-3G',
+                  'method': 'CID',
+                  'e_convergence': 1e-12,
+                  'd_convergence': 1e-12,
+                  'DIIS': True,
+                  'freeze_core': False,
+                  'F_el': [0.0, 0.0, 0.0],
+                  'F_mag': [0.0, 0.0, 0.0],
+                  'F_mom': [0.0, 0.0, 0.0],
+                  'max_iterations': 120}
+
+    # Finite-difference reference (compute_spatial_vg_apts, intermediate normalization, steps 1e-4). It is an independent route,
+    # and its step-size error (~3e-7 at most) sets the tolerance.
+    vg_apt_ref = np.array(
+    [[ 6.7677888353,  0.0000000000, -0.0000000000],
+     [-0.0000000000,  7.4237362103, -0.0000000000],
+     [ 0.0000000000,  0.0000000000,  8.3145955485],
+     [ 0.5042153628, -0.4231484443, -0.0000000000],
+     [-0.4244070898,  0.5048593572,  0.0000000000],
+     [ 0.0000000000,  0.0000000000,  0.7874711203],
+     [ 0.5042153628,  0.4231484444,  0.0000000000],
+     [ 0.4244070898,  0.5048593571, -0.0000000000],
+     [-0.0000000000,  0.0000000000,  0.7874711203]])
+
+    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
+    vg_apt = analytic_derivative.compute_CID_APTs_VG(normalization='intermediate', orbitals='non-canonical')
+
+    assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
+
+
+def test_cid_analytic_vg_apt_h2o_STO_3G_intermediate_fc():
+    # Intermediate normalization must reach every term. The analytic CI routines once overwrote the requested N
+    # with the full one used for the densities, which this case catches (an error of ~2e-2).
+    parameters = {'geom': moldict["H2O"],
+                  'basis': 'STO-3G',
+                  'method': 'CID',
+                  'e_convergence': 1e-12,
+                  'd_convergence': 1e-12,
+                  'DIIS': True,
+                  'freeze_core': True,
+                  'F_el': [0.0, 0.0, 0.0],
+                  'F_mag': [0.0, 0.0, 0.0],
+                  'F_mom': [0.0, 0.0, 0.0],
+                  'max_iterations': 120}
+
+    # Finite-difference reference (compute_spatial_vg_apts, intermediate normalization, steps 1e-4). It is an independent route,
+    # and its step-size error (~3e-7 at most) sets the tolerance.
+    vg_apt_ref = np.array(
+    [[ 6.7678114893,  0.0000000000, -0.0000000000],
+     [-0.0000000000,  7.4237617681, -0.0000000000],
+     [ 0.0000000000,  0.0000000000,  8.3145954054],
+     [ 0.5042082417, -0.4231585100, -0.0000000000],
+     [-0.4244125750,  0.5048507270,  0.0000000000],
+     [ 0.0000000000, -0.0000000000,  0.7874725291],
+     [ 0.5042082417,  0.4231585100,  0.0000000000],
+     [ 0.4244125750,  0.5048507270, -0.0000000000],
+     [-0.0000000000, -0.0000000000,  0.7874725291]])
+
+    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
+    vg_apt = analytic_derivative.compute_CID_APTs_VG(normalization='intermediate', orbitals='non-canonical')
+
+    assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)

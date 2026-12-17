@@ -427,3 +427,69 @@ def test_cid_analytic_aat_h2o_6_31Gd_noncanonical_fc():
     print(aat)
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-6)
+
+
+def test_cid_analytic_aat_h2o_STO_3G_intermediate():
+    # Intermediate normalization must reach every term. The analytic CI routines once overwrote the requested N
+    # with the full one used for the densities, which this case catches (an error of ~2e-2).
+    parameters = {'geom': moldict["H2O"],
+                  'basis': 'STO-3G',
+                  'method': 'CID',
+                  'e_convergence': 1e-12,
+                  'd_convergence': 1e-12,
+                  'DIIS': True,
+                  'freeze_core': False,
+                  'F_el': [0.0, 0.0, 0.0],
+                  'F_mag': [0.0, 0.0, 0.0],
+                  'max_iterations': 120}
+
+    # Finite-difference reference (compute_spatial_aats, intermediate normalization, steps 1e-4). It is an independent route,
+    # and its step-size error (~3e-7 at most) sets the tolerance.
+    aat_ref = np.array(
+    [[-0.0000000000,  0.0000000000, -0.2315510599],
+     [-0.0000000000, -0.0000000000, -0.0000000000],
+     [ 0.3703024293,  0.0000000000,  0.0000000000],
+     [-0.0000000000,  0.0000000000,  0.0607682693],
+     [ 0.0000000000, -0.0000000000, -0.1457869562],
+     [-0.2489365447,  0.2323273903, -0.0000000000],
+     [ 0.0000000000, -0.0000000000,  0.0607682693],
+     [-0.0000000000, -0.0000000000,  0.1457869562],
+     [-0.2489365447, -0.2323273903,  0.0000000000]])
+
+    analytic_derivative = apyib.analytic_aats.analytic_derivative(parameters)
+    aat = analytic_derivative.compute_CID_AATs(normalization='intermediate', orbitals='non-canonical')
+
+    assert(np.max(np.abs(aat - aat_ref)) < 1e-6)
+
+
+def test_cid_analytic_aat_h2o_STO_3G_intermediate_fc():
+    # Intermediate normalization must reach every term. The analytic CI routines once overwrote the requested N
+    # with the full one used for the densities, which this case catches (an error of ~2e-2).
+    parameters = {'geom': moldict["H2O"],
+                  'basis': 'STO-3G',
+                  'method': 'CID',
+                  'e_convergence': 1e-12,
+                  'd_convergence': 1e-12,
+                  'DIIS': True,
+                  'freeze_core': True,
+                  'F_el': [0.0, 0.0, 0.0],
+                  'F_mag': [0.0, 0.0, 0.0],
+                  'max_iterations': 120}
+
+    # Finite-difference reference (compute_spatial_aats, intermediate normalization, steps 1e-4). It is an independent route,
+    # and its step-size error (~3e-7 at most) sets the tolerance.
+    aat_ref = np.array(
+    [[-0.0000000000,  0.0000000000, -0.2315978733],
+     [-0.0000000000, -0.0000000000, -0.0000000000],
+     [ 0.3703052897,  0.0000000000,  0.0000000000],
+     [-0.0000000000,  0.0000000000,  0.0607700154],
+     [ 0.0000000000, -0.0000000000, -0.1457874817],
+     [-0.2489362186,  0.2323243960, -0.0000000000],
+     [ 0.0000000000, -0.0000000000,  0.0607700154],
+     [-0.0000000000, -0.0000000000,  0.1457874817],
+     [-0.2489362186, -0.2323243960,  0.0000000000]])
+
+    analytic_derivative = apyib.analytic_aats.analytic_derivative(parameters)
+    aat = analytic_derivative.compute_CID_AATs(normalization='intermediate', orbitals='non-canonical')
+
+    assert(np.max(np.abs(aat - aat_ref)) < 1e-6)

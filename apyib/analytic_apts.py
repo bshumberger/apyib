@@ -460,9 +460,11 @@ class analytic_derivative(AnalyticDerivative):
         dT2_dA = []
         U_A = []
 
-        N = 1 / np.sqrt(1**2 + oe.contract('ijab,ijab->', np.conjugate(t2), 2 * t2 - t2.swapaxes(2, 3)))
-        t0_n = N.copy()
-        t2_n = t2 * N
+        # The densities always use the full normalization, under their own name so the requested N above still reaches
+        # the APT terms.
+        N_density = 1 / np.sqrt(1**2 + oe.contract('ijab,ijab->', np.conjugate(t2), 2 * t2 - t2.swapaxes(2, 3)))
+        t0_n = N_density.copy()
+        t2_n = t2 * N_density
 
         D_pq = np.zeros_like(F)
         D_pq[o_, o_] -= 2 * oe.contract('jkab,ikab->ij', np.conjugate(2 * t2_n - t2_n.swapaxes(2, 3)), t2_n)
@@ -841,10 +843,17 @@ class analytic_derivative(AnalyticDerivative):
         APT_DD   = np.zeros((natom * 3, 3))
         APT_Norm = np.zeros((natom * 3, 3))
 
-        N = 1 / np.sqrt(1**2 + 2 * oe.contract('ia,ia->', np.conjugate(t1), t1) + oe.contract('ijab,ijab->', np.conjugate(t2), 2 * t2 - t2.swapaxes(2, 3)))
-        t0_n = N.copy()
-        t1_n = t1 * N
-        t2_n = t2 * N
+        if normalization == 'intermediate':
+            N = 1
+        elif normalization == 'full':
+            N = 1 / np.sqrt(1 + 2 * oe.contract('ia,ia', t1, t1) + oe.contract('ijab,ijab', t2, 2 * t2 - t2.swapaxes(2, 3)))
+
+        # The densities always use the full normalization, under their own name so the requested N above still reaches
+        # the APT terms.
+        N_density = 1 / np.sqrt(1**2 + 2 * oe.contract('ia,ia->', np.conjugate(t1), t1) + oe.contract('ijab,ijab->', np.conjugate(t2), 2 * t2 - t2.swapaxes(2, 3)))
+        t0_n = N_density.copy()
+        t1_n = t1 * N_density
+        t2_n = t2 * N_density
 
         D_pq = np.zeros_like(F)
         D_pq[o_, o_] -= 2 * oe.contract('ja,ia->ij', np.conjugate(t1_n), t1_n) + 2 * oe.contract('jkab,ikab->ij', np.conjugate(2 * t2_n - t2_n.swapaxes(2, 3)), t2_n)
