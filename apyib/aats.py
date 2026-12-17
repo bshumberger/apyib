@@ -81,45 +81,44 @@ class AAT(object):
         self.nfzc = wfn.H.basis_set.n_frozen_core()
         self.parameters = parameters
 
-        # Compute MO overlaps.
-        if parameters['method'] != 'RHF':
-            # < psi | psi >
-            mo_overlap_uu = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, unperturbed_basis, self.unperturbed_wfn)
+        # Compute MO overlaps. RHF needs them too, for the LU routes.
+        # < psi | psi >
+        mo_overlap_uu = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, unperturbed_basis, self.unperturbed_wfn)
+        if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
+            so_overlap_uu = compute_so_overlap(self.nbf, mo_overlap_uu)
+            self.overlap_uu = so_overlap_uu
+        else:
+            self.overlap_uu = mo_overlap_uu
+
+        # < psi | dpsi/dH >
+        self.overlap_up = []
+        self.overlap_un = []
+        for beta in range(3):
+            mo_overlap_up = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_pos_basis[beta], self.mag_pos_wfn[beta])
+            mo_overlap_un = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_neg_basis[beta], self.mag_neg_wfn[beta])
             if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
-                so_overlap_uu = compute_so_overlap(self.nbf, mo_overlap_uu)
-                self.overlap_uu = so_overlap_uu
+                so_overlap_up = compute_so_overlap(self.nbf, mo_overlap_up)
+                so_overlap_un = compute_so_overlap(self.nbf, mo_overlap_un)
+                self.overlap_up.append(so_overlap_up)
+                self.overlap_un.append(so_overlap_un)
             else:
-                self.overlap_uu = mo_overlap_uu
+                self.overlap_up.append(mo_overlap_up)
+                self.overlap_un.append(mo_overlap_un)
 
-            # < psi | dpsi/dH >
-            self.overlap_up = []
-            self.overlap_un = []
-            for beta in range(3):
-                mo_overlap_up = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_pos_basis[beta], self.mag_pos_wfn[beta])
-                mo_overlap_un = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_neg_basis[beta], self.mag_neg_wfn[beta])
-                if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
-                    so_overlap_up = compute_so_overlap(self.nbf, mo_overlap_up)
-                    so_overlap_un = compute_so_overlap(self.nbf, mo_overlap_un)
-                    self.overlap_up.append(so_overlap_up)
-                    self.overlap_un.append(so_overlap_un)
-                else:
-                    self.overlap_up.append(mo_overlap_up)
-                    self.overlap_un.append(mo_overlap_un)
-
-            # < dpsi/dR | psi >
-            self.overlap_pu = []
-            self.overlap_nu = []
-            for alpha in range(3*natom):
-                mo_overlap_pu = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
-                mo_overlap_nu = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
-                if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
-                    so_overlap_pu = compute_so_overlap(self.nbf, mo_overlap_pu)
-                    so_overlap_nu = compute_so_overlap(self.nbf, mo_overlap_nu)
-                    self.overlap_pu.append(so_overlap_pu)
-                    self.overlap_nu.append(so_overlap_nu)
-                else:
-                    self.overlap_pu.append(mo_overlap_pu)
-                    self.overlap_nu.append(mo_overlap_nu)
+        # < dpsi/dR | psi >
+        self.overlap_pu = []
+        self.overlap_nu = []
+        for alpha in range(3*natom):
+            mo_overlap_pu = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
+            mo_overlap_nu = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
+            if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
+                so_overlap_pu = compute_so_overlap(self.nbf, mo_overlap_pu)
+                so_overlap_nu = compute_so_overlap(self.nbf, mo_overlap_nu)
+                self.overlap_pu.append(so_overlap_pu)
+                self.overlap_nu.append(so_overlap_nu)
+            else:
+                self.overlap_pu.append(mo_overlap_pu)
+                self.overlap_nu.append(mo_overlap_nu)
 
         # < dpsi/dR | dpsi/dH >
         alpha = 3 * natom
@@ -1116,11 +1115,15 @@ class AAT(object):
         T1_ket = np.array(ket_T_list[1], dtype=number_type)
         T2_ket = np.array(ket_T_list[2], dtype=number_type)
 
-        # Setting up arrays for MP2 and CID with empty singles.
+        # Setting up arrays for MP2 and CID with empty singles, and for RHF with empty singles and doubles.
         if np.ndim(T1_bra) == 0:
             T1_bra = np.zeros((no-nf,nv), dtype=number_type)
         if np.ndim(T1_ket) == 0:
             T1_ket = np.zeros((no-nf,nv), dtype=number_type)
+        if np.ndim(T2_bra) == 0:
+            T2_bra = np.zeros((no-nf,no-nf,nv,nv), dtype=number_type)
+        if np.ndim(T2_ket) == 0:
+            T2_ket = np.zeros((no-nf,no-nf,nv,nv), dtype=number_type)
 
         # Update coefficients one orbital at a time.
         # Amplitude rows exclude the frozen core, so occupied spin orbital q is row q - nf. Core orbitals are never holes,
@@ -1220,6 +1223,33 @@ class AAT(object):
 
 
 
+    def spin_orbital_overlap(self, overlap):
+        """Return an MO overlap matrix in the spin-orbital basis.
+
+        Parameters
+        ----------
+        overlap : ndarray
+            Bra/ket MO overlap, spatial (nbf x nbf) or spin-orbital (2 nbf x 2 nbf).
+
+        Returns
+        -------
+        ndarray
+            The overlap in spin orbitals, ordered 1a, 1b, 2a, 2b, ...
+
+        Notes
+        -----
+        The _SO methods store spin-orbital overlaps. RHF has no _SO method, so it stores spatial overlaps and they are
+        written in spin orbitals here without changing the stored ones. A correlated spatial method (e.g. 'CISD') has
+        spatial amplitudes the spin-orbital route cannot read, so it raises rather than returning a wrong number.
+        """
+        if overlap.shape[0] == 2 * self.nbf:
+            return overlap
+        if self.parameters['method'] != 'RHF':
+            raise ValueError(f"The spin-orbital route needs spin-orbital amplitudes; method '{self.parameters['method']}' is spatial (use the _SO method or the spatial route).")
+        return compute_so_overlap(self.nbf, overlap)
+
+
+
     def compute_SO_aats_LU(self, alpha, beta, normalization='full'):
         """Compute one AAT element (alpha, beta) in the spin-orbital basis
         using a biorthonormal representation of the perturbed orbitals
@@ -1269,16 +1299,16 @@ class AAT(object):
             dT_dH[1] = np.zeros((no-nf,nv))
 
         # Move the perturbation from the overlap matrix to the determinant coefficients by LU decomposition.
-        T_nump_bra, T_nump_ket = self.convert_SO_coefficients(self.overlap_up[beta], dT_dR, T_ket)
-        T_numn_bra, T_numn_ket = self.convert_SO_coefficients(self.overlap_un[beta], dT_dR, T_ket)
+        T_nump_bra, T_nump_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_up[beta]), dT_dR, T_ket)
+        T_numn_bra, T_numn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_un[beta]), dT_dR, T_ket)
 
-        T_npmu_bra, T_npmu_ket = self.convert_SO_coefficients(self.overlap_pu[alpha], T_bra, dT_dH)
-        T_nnmu_bra, T_nnmu_ket = self.convert_SO_coefficients(self.overlap_nu[alpha], T_bra, dT_dH)
+        T_npmu_bra, T_npmu_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pu[alpha]), T_bra, dT_dH)
+        T_nnmu_bra, T_nnmu_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_nu[alpha]), T_bra, dT_dH)
 
-        T_npmp_bra, T_npmp_ket = self.convert_SO_coefficients(self.overlap_pp[alpha][beta], T_bra, T_ket)
-        T_npmn_bra, T_npmn_ket = self.convert_SO_coefficients(self.overlap_pn[alpha][beta], T_bra, T_ket)
-        T_nnmp_bra, T_nnmp_ket = self.convert_SO_coefficients(self.overlap_np[alpha][beta], T_bra, T_ket)
-        T_nnmn_bra, T_nnmn_ket = self.convert_SO_coefficients(self.overlap_nn[alpha][beta], T_bra, T_ket)
+        T_npmp_bra, T_npmp_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pp[alpha][beta]), T_bra, T_ket)
+        T_npmn_bra, T_npmn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pn[alpha][beta]), T_bra, T_ket)
+        T_nnmp_bra, T_nnmp_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_np[alpha][beta]), T_bra, T_ket)
+        T_nnmn_bra, T_nnmn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_nn[alpha][beta]), T_bra, T_ket)
 
         # Compute the HF term of the AATs.
         I_00 = dT_dR[0] * dT_dH[0] * N * N
@@ -1358,11 +1388,15 @@ class AAT(object):
         T1_ket = np.array(ket_T_list[1], dtype=number_type)
         T2_ket = np.array(ket_T_list[2], dtype=number_type)
 
-        # Setting up arrays for MP2 and CID with empty singles.
+        # Setting up arrays for MP2 and CID with empty singles, and for RHF with empty singles and doubles.
         if np.ndim(T1_bra) == 0:
             T1_bra = np.zeros((no-nf,nv), dtype=number_type)
         if np.ndim(T1_ket) == 0:
             T1_ket = np.zeros((no-nf,nv), dtype=number_type)
+        if np.ndim(T2_bra) == 0:
+            T2_bra = np.zeros((no-nf,no-nf,nv,nv), dtype=number_type)
+        if np.ndim(T2_ket) == 0:
+            T2_ket = np.zeros((no-nf,no-nf,nv,nv), dtype=number_type)
 
         # Update coefficients one spatial orbital at a time, each step replacing q_alpha then q_beta.
         # T1 is d~_i^a and T2 is 4 d~_ij^ab in the notes, so the notes' 4 d~ becomes T2, 8 d~ becomes 2 T2, and

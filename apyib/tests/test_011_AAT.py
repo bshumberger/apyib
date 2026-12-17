@@ -532,3 +532,241 @@ def test_cid_aat_fc():
     I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
+
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Biorthonormal (LU) routes.
+#
+# The LU factorization S = L U moves the bra/ket orbital overlap into the determinant coefficients. L and U are
+# triangular, so each orbital only mixes with lower-numbered ones and a determinant can only lose excitation level: the
+# singles-and-doubles expansion is closed under the transformation, and the overlap must come out exactly, not to
+# finite-difference accuracy. The oracle for the conversion is therefore the brute-force sum over determinant pairs,
+# sum_KL b_K k_L det S(K,L), and the oracle for the full AAT is the original determinant route on the same wavefunction.
+# ---------------------------------------------------------------------------------------------------------------------
+
+import copy
+import itertools
+import types
+from apyib.utils import compute_so_overlap
+
+
+def spatial_to_SO_amplitudes(T, n_active, nv):
+    # Closed shell, spin orbitals ordered 1a, 1b, 2a, 2b, ...:
+    # c_{ia,ja}^{aa,ba} = t_ijab - t_ijba, c_{ia,jb}^{aa,bb} = t_ijab, c_{ia}^{aa} = t_ia.
+    T1 = 0 if np.ndim(T[1]) == 0 else np.kron(T[1], np.eye(2))
+    same_spin = np.einsum('pr,qs->pqrs', np.eye(2), np.eye(2))
+    swapped_spin = np.einsum('ps,qr->pqrs', np.eye(2), np.eye(2))
+    T2 = (np.einsum('ijab,IJAB->iIjJaAbB', T[2], same_spin) - np.einsum('ijba,IJAB->iIjJaAbB', T[2], swapped_spin))
+    return [T[0], T1, T2.reshape(2 * n_active, 2 * n_active, 2 * nv, 2 * nv)]
+
+
+def brute_force_SO_overlap(S, bra, ket, n_frozen, n_occ):
+    # sum_KL b_K k_L det S(K,L) over the reference, singles and doubles. A determinant replaces occupied orbital i by
+    # virtual a in place (and j by b), the convention of compute_SO_det. Amplitude rows start at the first active orbital.
+    n_total = S.shape[0]
+    occupied, virtual = range(n_frozen, n_occ), range(n_occ, n_total)
+
+    def determinants(T):
+        dets = [(list(range(n_occ)), T[0])]
+        if np.ndim(T[1]) != 0:
+            for i, a in itertools.product(occupied, virtual):
+                orbitals = list(range(n_occ)); orbitals[i] = a
+                dets.append((orbitals, T[1][i - n_frozen, a - n_occ]))
+        for i, j in itertools.combinations(occupied, 2):
+            for a, b in itertools.combinations(virtual, 2):
+                orbitals = list(range(n_occ)); orbitals[i] = a; orbitals[j] = b
+                dets.append((orbitals, T[2][i - n_frozen, j - n_frozen, a - n_occ, b - n_occ]))
+        return dets
+
+    return sum(b * k * np.linalg.det(S[np.ix_(K, L)]) for K, b in determinants(bra) for L, k in determinants(ket))
+
+
+def random_closed_shell_amplitudes(rng, n_active, nv, singles):
+    complex_random = lambda *shape: rng.normal(size=shape) + 1j * rng.normal(size=shape)
+    T2 = complex_random(n_active, n_active, nv, nv)
+    T2 = T2 + T2.transpose(1, 0, 3, 2)   # t_ijab = t_jiba
+    return [complex(complex_random(1)[0]), complex_random(n_active, nv) if singles else 0, T2]
+
+
+# (occupied, virtual, frozen) spatial orbitals; small enough for the brute-force sum.
+_conversion_sizes = [(1, 1, 0), (2, 2, 0), (3, 2, 0), (3, 3, 1), (4, 2, 2)]
+
+
+@pytest.mark.parametrize('singles', [True, False], ids=['CISD', 'doubles only'])
+def test_lu_conversion_identity_overlap(singles):
+    # With S = 1 the factors are L = U = 1, so both conversions must return the coefficients unchanged.
+    rng = np.random.default_rng(7)
+    n_occ, nv, n_frozen = 3, 2, 1
+    n_total = n_occ + nv
+    bra = random_closed_shell_amplitudes(rng, n_occ - n_frozen, nv, singles)
+    ket = random_closed_shell_amplitudes(rng, n_occ - n_frozen, nv, singles)
+    spatial = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total, parameters={'method': 'CISD' if singles else 'CID'})
+    spin_orbital = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total)
+
+    bra_spatial, ket_spatial = apyib.aats.AAT.convert_spatial_coefficients(spatial, np.eye(n_total), bra, ket)
+    bra_SO_in = spatial_to_SO_amplitudes(bra, n_occ - n_frozen, nv)
+    ket_SO_in = spatial_to_SO_amplitudes(ket, n_occ - n_frozen, nv)
+    bra_SO, ket_SO = apyib.aats.AAT.convert_SO_coefficients(spin_orbital, np.eye(2 * n_total), bra_SO_in, ket_SO_in)
+
+    for converted, original in [(bra_spatial, bra), (ket_spatial, ket), (bra_SO, bra_SO_in), (ket_SO, ket_SO_in)]:
+        for x in range(3):
+            assert np.max(np.abs(converted[x] - original[x])) < 1e-14
+
+
+@pytest.mark.parametrize('n_occ, nv, n_frozen', _conversion_sizes)
+def test_lu_conversion_matches_brute_force_overlap(n_occ, nv, n_frozen):
+    # Random complex overlap and amplitudes (complex so a missing conjugation or a bra/ket transposition cannot hide).
+    # The spin-orbital conversion must reproduce the brute-force overlap, and the spatial conversion must rebuild the
+    # spin-orbital coefficients elementwise (Eq. SA_LU: the SO factors are the spatial ones on each spin block).
+    rng = np.random.default_rng(10 * n_occ + nv + 100 * n_frozen)
+    n_total, n_active = n_occ + nv, n_occ - n_frozen
+    S = np.eye(n_total) + 0.15 * (rng.normal(size=(n_total, n_total)) + 1j * rng.normal(size=(n_total, n_total)))
+    S_SO = np.kron(S, np.eye(2))
+    bra = random_closed_shell_amplitudes(rng, n_active, nv, True)
+    ket = random_closed_shell_amplitudes(rng, n_active, nv, True)
+    bra_SO_in, ket_SO_in = spatial_to_SO_amplitudes(bra, n_active, nv), spatial_to_SO_amplitudes(ket, n_active, nv)
+
+    spatial = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total, parameters={'method': 'CISD'})
+    spin_orbital = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total)
+    bra_spatial, ket_spatial = apyib.aats.AAT.convert_spatial_coefficients(spatial, S, bra, ket)
+    bra_SO, ket_SO = apyib.aats.AAT.convert_SO_coefficients(spin_orbital, S_SO, bra_SO_in, ket_SO_in)
+
+    reference = brute_force_SO_overlap(S_SO, bra_SO_in, ket_SO_in, 2 * n_frozen, 2 * n_occ)
+    overlap_SO = bra_SO[0] * ket_SO[0] + np.sum(bra_SO[1] * ket_SO[1]) + 0.25 * np.sum(bra_SO[2] * ket_SO[2])
+    overlap_spatial = (bra_spatial[0] * ket_spatial[0] + 2 * np.sum(bra_spatial[1] * ket_spatial[1])
+                       + apyib.aats.AAT.contract_spatial_doubles(spatial, bra_spatial[2], ket_spatial[2]))
+    assert abs(overlap_SO - reference) < 1e-12 * abs(reference)
+    assert abs(overlap_spatial - reference) < 1e-12 * abs(reference)
+
+    for converted_spatial, converted_SO in [(bra_spatial, bra_SO), (ket_spatial, ket_SO)]:
+        rebuilt = spatial_to_SO_amplitudes(converted_spatial, n_active, nv)
+        for x in range(3):
+            assert np.max(np.abs(rebuilt[x] - converted_SO[x])) < 1e-12
+
+
+@pytest.mark.parametrize('n_occ, nv, n_frozen', _conversion_sizes)
+def test_lu_conversion_RHF_gives_occupied_determinant(n_occ, nv, n_frozen):
+    # A single determinant has coefficient 1 and no singles or doubles, and the overlap of two determinants is the
+    # determinant of their occupied block. In spin orbitals that block holds both spins, so it equals (det S_occ)^2 for
+    # the spatial block S_occ. Both conversions must carry exactly that in the reference coefficients.
+    rng = np.random.default_rng(1000 + 10 * n_occ + nv + 100 * n_frozen)
+    n_total = n_occ + nv
+    S = np.eye(n_total) + 0.15 * (rng.normal(size=(n_total, n_total)) + 1j * rng.normal(size=(n_total, n_total)))
+    reference_only = [1, 0, 0]
+
+    spatial = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total, parameters={'method': 'RHF'})
+    spin_orbital = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total)
+    bra_spatial, ket_spatial = apyib.aats.AAT.convert_spatial_coefficients(spatial, S, reference_only, reference_only)
+    bra_SO, ket_SO = apyib.aats.AAT.convert_SO_coefficients(spin_orbital, np.kron(S, np.eye(2)), reference_only, reference_only)
+
+    det_occupied_SO = np.linalg.det(np.kron(S, np.eye(2))[:2 * n_occ, :2 * n_occ])
+    det_occupied_spatial = np.linalg.det(S[:n_occ, :n_occ])
+    assert abs(det_occupied_SO - det_occupied_spatial**2) < 1e-13
+    assert abs(bra_SO[0] * ket_SO[0] - det_occupied_SO) < 1e-13
+    assert abs(bra_spatial[0] * ket_spatial[0] - det_occupied_SO) < 1e-13
+    for converted in [bra_spatial, ket_spatial, bra_SO, ket_SO]:
+        assert np.max(np.abs(converted[1])) == 0 and np.max(np.abs(converted[2])) == 0
+
+
+def test_spin_orbital_overlap():
+    # Spatial overlaps are written in spin orbitals (1a, 1b, 2a, 2b, ...) only for RHF; spin-orbital overlaps pass
+    # through; a correlated spatial method raises, since its amplitudes are spatial.
+    S = np.array([[1.0, 0.2], [0.3, 0.9]])
+    S_SO = np.array([[1.0, 0.0, 0.2, 0.0],
+                     [0.0, 1.0, 0.0, 0.2],
+                     [0.3, 0.0, 0.9, 0.0],
+                     [0.0, 0.3, 0.0, 0.9]])
+    RHF = types.SimpleNamespace(nbf=2, parameters={'method': 'RHF'})
+    assert np.array_equal(apyib.aats.AAT.spin_orbital_overlap(RHF, S), S_SO)
+    CISD_SO = types.SimpleNamespace(nbf=2, parameters={'method': 'CISD_SO'})
+    assert apyib.aats.AAT.spin_orbital_overlap(CISD_SO, S_SO) is S_SO
+    CISD = types.SimpleNamespace(nbf=2, parameters={'method': 'CISD'})
+    with pytest.raises(ValueError):
+        apyib.aats.AAT.spin_orbital_overlap(CISD, S)
+
+
+def _AAT_object(geom, method, freeze_core):
+    parameters = {'geom': geom,
+                  'basis': 'STO-3G',
+                  'method': method,
+                  'e_convergence': 1e-12,
+                  'd_convergence': 1e-12,
+                  'DIIS': True,
+                  'freeze_core': freeze_core,
+                  'F_el': [0.0, 0.0, 0.0],
+                  'F_mag': [0.0, 0.0, 0.0],
+                  'max_iterations': 120}
+    E_list, T_list, C, basis = apyib.energy.energy(parameters)
+    H = apyib.hamiltonian.Hamiltonian(parameters)
+    wfn = apyib.hf_wfn.hf_wfn(H)
+    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
+    displaced = finite_difference.compute_AAT(0.0001, 0.0001)
+    return apyib.aats.AAT(parameters, wfn, C, basis, T_list, *displaced, 0.0001, 0.0001), 3 * H.molecule.natom()
+
+
+def _spin_orbital_copy(AATs):
+    # The same displaced wavefunctions written in spin orbitals, so every route sees one wavefunction and the
+    # comparison is exact rather than limited by how tightly two separate solves converged.
+    SO = copy.copy(AATs)
+    SO.parameters = dict(AATs.parameters, method=AATs.parameters['method'] + '_SO')
+    n_active, nv = AATs.ndocc - AATs.nfzc, AATs.nbf - AATs.ndocc
+    to_SO = lambda S: compute_so_overlap(AATs.nbf, S)
+    SO.overlap_uu = to_SO(AATs.overlap_uu)
+    for name in ['overlap_up', 'overlap_un', 'overlap_pu', 'overlap_nu']:
+        setattr(SO, name, [to_SO(S) for S in getattr(AATs, name)])
+    for name in ['overlap_pp', 'overlap_pn', 'overlap_np', 'overlap_nn']:
+        setattr(SO, name, [[to_SO(S) for S in row] for row in getattr(AATs, name)])
+    SO.unperturbed_T = spatial_to_SO_amplitudes(AATs.unperturbed_T, n_active, nv)
+    for name in ['nuc_pos_T', 'nuc_neg_T', 'mag_pos_T', 'mag_neg_T']:
+        setattr(SO, name, [spatial_to_SO_amplitudes(T, n_active, nv) for T in getattr(AATs, name)])
+    return SO
+
+
+def _tensor(AATs, route, n, normalization):
+    return np.array([[np.real(getattr(AATs, route)(lambd_alpha, beta, normalization=normalization))
+                      for beta in range(3)] for lambd_alpha in range(n)])
+
+
+@pytest.mark.parametrize('freeze_core', [False, True], ids=['all electron', 'frozen core'])
+@pytest.mark.parametrize('method', ['MP2', 'CID', 'CISD'])
+def test_lu_aat_matches_determinant_route(method, freeze_core):
+    # H2O/STO-3G: spatial LU and spin-orbital LU against the spatial determinant route, which is itself checked against
+    # the analytic AATs. Both normalizations, every element.
+    AATs, n = _AAT_object(moldict["H2O"], method, freeze_core)
+    SO = _spin_orbital_copy(AATs)
+    for normalization in ['intermediate', 'full']:
+        aat_ref = _tensor(AATs, 'compute_spatial_aats', n, normalization)
+        assert np.max(np.abs(aat_ref)) > 1e-2   # a vanishing tensor would make the comparison empty
+        assert np.max(np.abs(_tensor(AATs, 'compute_spatial_aats_LU', n, normalization) - aat_ref)) < 1e-12
+        assert np.max(np.abs(_tensor(SO, 'compute_SO_aats_LU', n, normalization) - aat_ref)) < 1e-12
+
+
+def test_lu_aat_RHF_matches_determinant_routes():
+    # H2O/STO-3G RHF: both LU routes against the spatial determinant route (itself checked against the analytic RHF
+    # AATs), plus the spin-orbital determinant route, which is cheap for one determinant. RHF has no _SO method: the
+    # spin-orbital routes take the spatial overlaps and write them in spin orbitals. compute_SO_aats rewrites the stored
+    # overlaps in place, so it gets its own copy.
+    AATs, n = _AAT_object(moldict["H2O"], 'RHF', False)
+    aat_ref = _tensor(AATs, 'compute_spatial_aats', n, 'full')
+    assert np.max(np.abs(aat_ref)) > 1e-2
+    assert np.max(np.abs(_tensor(AATs, 'compute_spatial_aats_LU', n, 'full') - aat_ref)) < 1e-12
+    assert np.max(np.abs(_tensor(AATs, 'compute_SO_aats_LU', n, 'full') - aat_ref)) < 1e-12
+    assert np.max(np.abs(_tensor(copy.deepcopy(AATs), 'compute_SO_aats', n, 'full') - aat_ref)) < 1e-12
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('method', ['MP2', 'CID', 'CISD'])
+def test_SO_lu_aat_matches_SO_determinant_route(method):
+    # (H2)2 has no core and few orbitals, so the original spin-orbital determinant route is affordable on a handful of
+    # elements (it loops over every pair of doubles, minutes per element otherwise): the spin-orbital LU route must
+    # reproduce it on the same wavefunction. The elements are the four largest of the spatial tensor.
+    AATs, n = _AAT_object(moldict["(H2)_2"], method, False)
+    SO = _spin_orbital_copy(AATs)
+    spatial = np.abs(_tensor(AATs, 'compute_spatial_aats', n, 'full'))
+    elements = [np.unravel_index(k, spatial.shape) for k in np.argsort(spatial, axis=None)[::-1][:4]]
+    for normalization in ['intermediate', 'full']:
+        for lambd_alpha, beta in elements:
+            aat_ref = SO.compute_SO_aats(lambd_alpha, beta, normalization=normalization)
+            assert abs(aat_ref) > 1e-2
+            assert abs(SO.compute_SO_aats_LU(lambd_alpha, beta, normalization=normalization) - aat_ref) < 1e-12

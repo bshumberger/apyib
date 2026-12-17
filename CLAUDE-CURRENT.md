@@ -2,7 +2,7 @@
 
 Current status and open items. Newest first; dates absolute.
 
-## 2026-12-17 -- Spatial LU AATs added (branch `lu`, uncommitted)
+## 2026-12-17 -- Spatial LU AATs added (branch `lu`, committed 70477da)
 
 `aats.py` gains `compute_spatial_aats_LU`, `convert_spatial_coefficients`,
 `compute_spatial_normalization`, and `contract_spatial_doubles`, mirroring the SO
@@ -45,7 +45,19 @@ to ~2e-15 for CISD, and for MP2/CID once the cross terms below are included.
       MP2/CID/CISD, frozen core on/off, both normalizations; `test_012`, `test_014`
       pass. The 4 intermediate VG APT references in `test_025`/`026` were regenerated
       from the fixed route (CID moved by 2e-8).
-- [ ] No test file yet for the LU AAT routes (spatial or SO).
+- [x] 2026-12-17: LU AAT tests added to `test_011_AAT.py` (committed af5ef79):
+      identity overlap leaves coefficients unchanged; conversion equals the brute-force
+      determinant-pair overlap (random complex, 5 sizes incl. frozen core) and spatial
+      rebuilds SO elementwise; H2O/STO-3G spatial LU and SO LU equal the spatial
+      determinant route to 1e-12 (MP2/CID/CISD x frozen core x both normalizations);
+      SO LU equals the SO determinant route on (H2)2, 4 largest elements (`slow`,
+      ~150 s per method). 12 of 12 mutations caught. Committed 2026-12-17.
+- [x] 2026-12-17: RHF on both LU routes. `__init__` builds `overlap_uu/up/un/pu/nu` for
+      every method; both conversions fill empty doubles with zeros; new
+      `AAT.spin_orbital_overlap` writes RHF's spatial overlaps in spin orbitals for the SO
+      LU caller and raises for a correlated spatial method. Tests: RHF conversion gives
+      the occupied-block determinant, `spin_orbital_overlap` by hand, H2O RHF LU routes
+      vs both determinant routes. 4 of 4 mutations caught.
 
 ## 2026-11-09 -- LU factorization in utils (branch `lu`)
 
@@ -145,3 +157,16 @@ dropped prefactors, wrong swap axes, stale G dressing) were all killed by
 - `aats.py` normalisation `N = 1/sqrt(t0^2 + <t1|t1> + (1/4)<t2|t2>)` is CI-style
   intermediate normalisation and does **not** apply to CC. The FD AAT code will need
   a CC-specific branch. See the CCSD section of `CLAUDE.md`.
+
+## 2026-12-17 -- Decisions for the AAT / VG APT consolidation (not started)
+
+- Finite difference first, analytic second. Rename everywhere (no wrapper names kept).
+- A perturbation description carries: parameter key (`F_mag`/`F_mom`), AO operator
+  (-1/2 angular momentum / -nabla), the tensor constant (1 for AAT, 2 for VG APT, from
+  the definitions in `lgoi_hf_vcd/theory.tex` lines 51 and 117; the step factor
+  1/(4 h_R h_field) is shared), and the nuclear term.
+- Nuclear term: one routine computes both parts and returns electronic and nuclear
+  separately (user's choice, 2026-12-17); `vcd.py` and `analytic_apts.py` stop adding
+  them in their own places.
+- CPHF: fully general -- real/imaginary character and whether the perturbation moves the
+  basis functions become properties of the perturbation, not signs passed at each call.

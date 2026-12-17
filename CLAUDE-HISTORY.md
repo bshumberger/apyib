@@ -2,6 +2,26 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-17 -- RHF on the LU AAT routes (branch `lu`)
+
+- `aats.py`: `__init__` builds `overlap_uu/up/un/pu/nu` for RHF too;
+  `convert_SO_coefficients` and `convert_spatial_coefficients` fill empty doubles with
+  zeros; new `spin_orbital_overlap`; `compute_SO_aats_LU` passes its eight overlaps
+  through it.
+- `test_011_AAT.py`: `test_lu_conversion_RHF_gives_occupied_determinant`,
+  `test_spin_orbital_overlap`, `test_lu_aat_RHF_matches_determinant_routes`.
+
+## 2026-12-17 -- LU AAT tests (branch `lu`)
+
+- `test_011_AAT.py`: helpers `spatial_to_SO_amplitudes`, `brute_force_SO_overlap`,
+  `random_closed_shell_amplitudes`, `_AAT_object`, `_spin_orbital_copy`, `_tensor`;
+  tests `test_lu_conversion_identity_overlap`,
+  `test_lu_conversion_matches_brute_force_overlap`,
+  `test_lu_aat_matches_determinant_route`, `test_SO_lu_aat_matches_SO_determinant_route`
+  (`slow`).
+- Commits made today on `lu`: 70477da (spatial LU), 4511f56 (FD normalization per
+  overlap side), 80df8b7 (analytic intermediate fix), 6c097ac (notes).
+
 ## 2026-12-17 -- Finite-difference VG APT route matches the AAT route (branch `lu`, uncommitted)
 
 - `vg_apts_fd.py:compute_spatial_vg_apts`: 24 `I_0D`/`I_D0` lines moved out of the
