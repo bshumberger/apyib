@@ -6,8 +6,7 @@ import multiprocessing as mp
 from apyib.hamiltonian import Hamiltonian
 from apyib.energy import energy
 from apyib.hf_wfn import hf_wfn
-from apyib.fin_diff import (DisplacedWavefunctions, compute_energy_derivative, displace,
-                             _psi4_worker_init)
+from apyib.fin_diff import DisplacedWavefunctions, displace, _psi4_worker_init
 from apyib.fin_diff_tensors import FiniteDifferenceTensor
 from apyib.utils import total_energy
 
@@ -18,7 +17,7 @@ _SO_METHODS = frozenset({'MP2_SO', 'CID_SO', 'CISD_SO'})
 # ---------------------------------------------------------------------------
 # Worker helpers — must be module-level so multiprocessing can pickle them. Each worker receives a deep copy of
 # 'parameters' (a plain dict of scalars/lists) and returns only numpy objects; no Psi4 objects cross the process
-# boundary. Energy-derivative workers live in fin_diff (evaluate_displaced_energies).
+# boundary. Energy derivatives run in parallel through fin_diff.compute_energy_derivative(num_processes=...).
 # ---------------------------------------------------------------------------
 
 def _displacement_worker(parameters, unperturbed_C, key, component, step):
@@ -67,50 +66,6 @@ def _displacement_worker(parameters, unperturbed_C, key, component, step):
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-
-def compute_parallel_hessian(parameters, nuc_pert_strength, num_processes=4):
-    """Compute the nuclear Hessian by central finite difference using a multiprocessing pool.
-
-    Parameters
-    ----------
-    parameters : dict
-        Calculation parameters.
-    nuc_pert_strength : float
-        Step size for nuclear coordinate displacements (bohr).
-    num_processes : int, optional
-        Number of worker processes (default 4).
-
-    Returns
-    -------
-    hessian : ndarray, shape (3*natom, 3*natom)
-        Second derivative of total energy w.r.t. nuclear coordinates [E_h / a_0^2].
-    """
-    return compute_energy_derivative(parameters, 'geom', nuc_pert_strength, 'geom', nuc_pert_strength,
-                                     num_processes=num_processes)
-
-
-def compute_parallel_apt(parameters, nuc_pert_strength, elec_pert_strength, num_processes=4):
-    """Compute the atomic polar tensor by central finite difference using a multiprocessing pool.
-
-    Parameters
-    ----------
-    parameters : dict
-        Calculation parameters.
-    nuc_pert_strength : float
-        Step size for nuclear coordinate displacements (bohr).
-    elec_pert_strength : float
-        Step size for electric field perturbations (a.u.).
-    num_processes : int, optional
-        Number of worker processes (default 4).
-
-    Returns
-    -------
-    P : ndarray, shape (3*natom, 3)
-        Atomic polar tensor, P[alpha, beta] = -d^2E / (dR_alpha dF_beta).
-    """
-    return -compute_energy_derivative(parameters, 'geom', nuc_pert_strength, 'F_el', elec_pert_strength,
-                                      num_processes=num_processes)
-
 
 def compute_parallel_tensor(parameters, perturbation, nuc_pert_strength, field_pert_strength,
                             normalization='full', num_processes=4):

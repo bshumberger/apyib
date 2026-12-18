@@ -2,6 +2,20 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-18 11:30 -- Energy derivatives as data (branch `consolidate-fd-tensors`)
+
+- `perturbations.py`: `PERTURBED_PARAMETERS`, `PER_ATOM_PARAMETERS` moved here from `fin_diff.py`; added
+  `EnergyDerivative(name, stepped_parameters, sign)` (validates keys, count, sign) and `NUCLEAR_GRADIENT`,
+  `MAGNETIC_FIELD_GRADIENT`, `HESSIAN`, `LENGTH_GAUGE_APT`, `MOMENTUM_HESSIAN`, `PHASE_SPACE_AAT`.
+- `fin_diff.py`: `compute_energy_derivative(parameters, derivative, steps, components, distributed_origin,
+  num_processes, print_level)`; distributed origin raises without `magnetic_gauge_origin == 'distributed-origin'`,
+  without `F_mag`, or without a per-atom first parameter. Removed the seven property methods; `finite_difference`
+  keeps `__init__`, `compute_displaced_states`, `compute_displaced_wavefunctions` (dropped unused `molecule`, `geom`,
+  `natom` attributes).
+- `parallel.py`: removed `compute_parallel_hessian`, `compute_parallel_apt`.
+- Tests: 009/010 use the driver; test_030 now 22 tests (adds displaced-states gradient, distributed-origin row order,
+  error cases).
+
 ## 2026-12-18 10:30 -- General finite-difference energy-derivative driver (branch `consolidate-fd-tensors`)
 
 - `fin_diff.py`: added `PERTURBED_PARAMETERS`, `count_components`, `displace`, `evaluate_displaced_energies`,

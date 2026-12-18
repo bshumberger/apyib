@@ -62,9 +62,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process pool. `fin_diff.displace` applies steps to a copy of the parameters,
   so finite-difference runs no longer modify the caller's parameters. Results
   are bit-for-bit unchanged.
+- Energy derivatives are now described as data: `perturbations.EnergyDerivative`
+  (stepped parameters and sign) with `NUCLEAR_GRADIENT`, `MAGNETIC_FIELD_GRADIENT`,
+  `HESSIAN`, `LENGTH_GAUGE_APT`, `MOMENTUM_HESSIAN`, `PHASE_SPACE_AAT`, all
+  computed by `compute_energy_derivative(parameters, derivative, steps, ...)`,
+  serial or parallel. The distributed-origin gauge is the option
+  `distributed_origin=True` and raises unless
+  `parameters['magnetic_gauge_origin'] == 'distributed-origin'` (it used to
+  return the common-origin result silently). The `finite_difference` class only
+  collects displaced wavefunctions. Results are bit-for-bit unchanged.
 
 ### Removed
 - `parallel._hessian_worker` and `parallel._apt_worker` (replaced by the general driver).
+- `finite_difference.compute_Hessian`, `compute_APT`, `compute_Nuclear_Gradient`,
+  `compute_Magnetic_Field_Gradient`, `compute_momentum_Hessian`, `compute_ps_AAT`,
+  `compute_ps_DO_AAT`, and `parallel.compute_parallel_hessian` /
+  `compute_parallel_apt`: use `compute_energy_derivative` with the matching
+  `EnergyDerivative` (wavefunctions: `compute_displaced_states`).
 - `aats.py` (`AAT`) and `vg_apts_fd.py` (`VG_APT`), and `fin_diff.compute_AAT`,
   `fin_diff.compute_VG_APT`, `parallel.compute_parallel_aats`,
   `parallel.compute_parallel_vg_apt`, superseded by the consolidated code above.

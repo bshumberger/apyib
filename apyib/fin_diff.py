@@ -9,6 +9,7 @@ import numpy as np
 import psi4
 from apyib.energy import energy, phase_corrected_energy
 from apyib.utils import total_energy
+from apyib.perturbations import PERTURBED_PARAMETERS, PER_ATOM_PARAMETERS
 
 
 @dataclass
@@ -50,16 +51,6 @@ class DisplacedWavefunctions:
     field_pert_strength: float
 
 
-# The parameters a finite difference can step, with the physical quantity each one holds. Nuclear positions and nuclear
-# momenta have 3*natom components (atom = component // 3, direction = component % 3); the fields have three.
-PERTURBED_PARAMETERS = {'geom': 'nuclear position',
-                        'F_el': 'electric field',
-                        'F_mag': 'magnetic field',
-                        'F_mom': 'vector potential (momentum field)',
-                        'P_nuc': 'nuclear momentum'}
-_PER_ATOM_PARAMETERS = frozenset({'geom', 'P_nuc'})
-
-
 def count_components(parameters, key):
     """Return the number of components of a perturbed parameter.
 
@@ -68,7 +59,7 @@ def count_components(parameters, key):
     parameters : dict
         Calculation parameters.
     key : str
-        A key of PERTURBED_PARAMETERS.
+        A key of perturbations.PERTURBED_PARAMETERS.
 
     Returns
     -------
@@ -77,7 +68,7 @@ def count_components(parameters, key):
     """
     if key not in PERTURBED_PARAMETERS:
         raise ValueError(f"Cannot step '{key}'; the perturbed parameters are {sorted(PERTURBED_PARAMETERS)}.")
-    if key in _PER_ATOM_PARAMETERS:
+    if key in PER_ATOM_PARAMETERS:
         return 3 * psi4.geometry(parameters['geom']).natom()
     return 3
 
@@ -178,20 +169,43 @@ def central_difference(pos_value, neg_value, step):
     return (pos_value - neg_value) / (2 * step)
 
 
-def compute_energy_derivative(parameters, first_key, first_step, second_key=None, second_step=None,
-                              first_components=None, second_components=None, num_processes=1, print_level=0):
+def _differentiate_energy(parameters, keys, steps, components, num_processes, print_level):
+    # Plain central-difference derivative of the energy over the given components (no sign).
+    if len(keys) == 1:
+        (key,), (step,), (comps,) = keys, steps, components
+        step_lists = [[(key, a, sign * step)] for sign in (+1, -1) for a in comps]
+        E = evaluate_displaced_energies(parameters, step_lists, num_processes, print_level)
+        E = E.reshape(2, len(comps))
+        return central_difference(E[0], E[1], step)
+
+    (first_key, second_key), (first_step, second_step), (first_comps, second_comps) = keys, steps, components
+    step_lists = [[(first_key, a, sign_a * first_step), (second_key, b, sign_b * second_step)]
+                  for sign_a in (+1, -1) for a in first_comps
+                  for sign_b in (+1, -1) for b in second_comps]
+    E = evaluate_displaced_energies(parameters, step_lists, num_processes, print_level)
+    E = E.reshape(2, len(first_comps), 2, len(second_comps))
+    first_derivative_in_b = central_difference(E[:, :, 0, :], E[:, :, 1, :], second_step)
+    return central_difference(first_derivative_in_b[0], first_derivative_in_b[1], first_step)
+
+
+def compute_energy_derivative(parameters, derivative, steps, components=None, distributed_origin=False,
+                              num_processes=1, print_level=0):
     """Compute a first or second derivative of the total energy by central differences.
 
     Parameters
     ----------
     parameters : dict
         Calculation parameters at the reference point. They are not modified.
-    first_key, second_key : str
-        Keys of PERTURBED_PARAMETERS to differentiate by. second_key None gives a first derivative.
-    first_step, second_step : float
-        Step sizes, in the units of the parameter.
-    first_components, second_components : sequence of int, optional
-        Components to differentiate by (default all).
+    derivative : EnergyDerivative
+        The property, e.g. perturbations.HESSIAN, LENGTH_GAUGE_APT, PHASE_SPACE_AAT.
+    steps : sequence of float
+        One step size per stepped parameter, in the order of derivative.stepped_parameters.
+    components : sequence of (sequence of int or None), optional
+        Components to differentiate by, one entry per stepped parameter; None (default) takes all of them.
+    distributed_origin : bool, optional
+        Stephens's distributed-origin gauge: the rows of atom A are differentiated with the magnetic gauge origin
+        (parameters['gauge_origin']) on atom A. Needs a magnetic field among the stepped parameters, a per-atom first
+        stepped parameter, and parameters['magnetic_gauge_origin'] == 'distributed-origin'. Default False.
     num_processes : int, optional
         Number of worker processes (default 1, serial).
     print_level : int, optional
@@ -200,7 +214,7 @@ def compute_energy_derivative(parameters, first_key, first_step, second_key=None
     Returns
     -------
     ndarray, shape (n_first,) or (n_first, n_second)
-        dE/dx_a, or d^2E/(dx_a dx_b).
+        derivative.sign times dE/dx_a, or times d^2E/(dx_a dx_b).
 
     Notes
     -----
@@ -209,30 +223,42 @@ def compute_energy_derivative(parameters, first_key, first_step, second_key=None
     evaluated in that nesting. When a and b are the same coordinate the two steps add, giving the wide stencil
     (E(+2h) - 2E(0) + E(-2h)) / 4h^2.
     """
-    if first_components is None:
-        first_components = range(count_components(parameters, first_key))
-    if second_key is None:
-        step_lists = [[(first_key, a, sign * first_step)] for sign in (+1, -1) for a in first_components]
-        E = evaluate_displaced_energies(parameters, step_lists, num_processes, print_level)
-        E = E.reshape(2, len(first_components))
-        return central_difference(E[0], E[1], first_step)
+    keys = derivative.stepped_parameters
+    if len(steps) != len(keys):
+        raise ValueError(f"{derivative.name} steps {keys}, so it needs {len(keys)} step sizes, not {len(steps)}.")
+    if components is None:
+        components = [None] * len(keys)
+    if len(components) != len(keys):
+        raise ValueError(f"{derivative.name} steps {keys}, so components needs {len(keys)} entries.")
+    components = [list(range(count_components(parameters, key))) if comps is None else list(comps)
+                  for key, comps in zip(keys, components)]
 
-    if second_components is None:
-        second_components = range(count_components(parameters, second_key))
-    step_lists = [[(first_key, a, sign_a * first_step), (second_key, b, sign_b * second_step)]
-                  for sign_a in (+1, -1) for a in first_components
-                  for sign_b in (+1, -1) for b in second_components]
-    E = evaluate_displaced_energies(parameters, step_lists, num_processes, print_level)
-    E = E.reshape(2, len(first_components), 2, len(second_components))
-    first_derivative_in_b = central_difference(E[:, :, 0, :], E[:, :, 1, :], second_step)
-    return central_difference(first_derivative_in_b[0], first_derivative_in_b[1], first_step)
+    if not distributed_origin:
+        return derivative.sign * _differentiate_energy(parameters, keys, steps, components, num_processes, print_level)
+
+    if 'F_mag' not in keys or keys[0] not in PER_ATOM_PARAMETERS:
+        raise ValueError(f"The distributed origin needs a magnetic field and a per-atom first parameter; "
+                         f"{derivative.name} steps {keys}.")
+    # hamiltonian.py moves the magnetic gauge origin only under this setting; without it every row would silently get
+    # the common origin.
+    if parameters.get('magnetic_gauge_origin') != 'distributed-origin':
+        raise ValueError("The distributed origin requires parameters['magnetic_gauge_origin'] == 'distributed-origin'.")
+    geom, _, _, _, _ = psi4.geometry(parameters['geom']).to_arrays()
+    rows = {}
+    for A in dict.fromkeys(a // 3 for a in components[0]):
+        rows_A = [a for a in components[0] if a // 3 == A]
+        parameters_A = dict(parameters, gauge_origin=list(geom[A]))
+        block = _differentiate_energy(parameters_A, keys, steps, [rows_A] + components[1:], num_processes,
+                                      print_level)
+        rows.update(zip(rows_A, block))
+    return derivative.sign * np.array([rows[a] for a in components[0]])
 
 
 class finite_difference(object):
-    """Finite difference driver for energy derivatives and the displaced wavefunctions of AATs and VG APTs."""
+    """Collects the phase-aligned wavefunctions at displaced geometries and fields, for AATs and VG APTs."""
 
     def __init__(self, parameters, unperturbed_basis, unperturbed_C):
-        """Store reference geometry data needed for displaced-geometry calculations.
+        """Store the reference wavefunction used to align the phases of the displaced ones.
 
         Parameters
         ----------
@@ -244,114 +270,8 @@ class finite_difference(object):
             MO coefficient matrix at the reference geometry.
         """
         self.parameters = parameters
-        self.molecule = psi4.geometry(self.parameters['geom'])
-        self.geom = self.molecule.geometry().np
-        self.natom = self.molecule.natom()
         self.unperturbed_basis = unperturbed_basis
         self.unperturbed_C = unperturbed_C
-
-    def compute_Hessian(self, nuc_pert_strength):
-        """Compute the nuclear Hessian by central finite difference.
-
-        Parameters
-        ----------
-        nuc_pert_strength : float
-            Step size for nuclear coordinate displacements (bohr).
-
-        Returns
-        -------
-        hessian : ndarray, shape (3*natom, 3*natom)
-            Second derivative of total energy w.r.t. nuclear coordinates [E_h / a_0^2].
-        """
-        return compute_energy_derivative(self.parameters, 'geom', nuc_pert_strength, 'geom', nuc_pert_strength)
-
-    def compute_APT(self, nuc_pert_strength, elec_pert_strength):
-        """Compute the atomic polar tensor by central finite difference.
-
-        Parameters
-        ----------
-        nuc_pert_strength : float
-            Step size for nuclear coordinate displacements (bohr).
-        elec_pert_strength : float
-            Step size for electric field perturbations (a.u.).
-
-        Returns
-        -------
-        P : ndarray, shape (3*natom, 3)
-            Atomic polar tensor, P[alpha, beta] = d mu_beta / dR_alpha = -d^2E / (dR_alpha dF_beta).
-        """
-        return -compute_energy_derivative(self.parameters, 'geom', nuc_pert_strength, 'F_el', elec_pert_strength)
-
-    def compute_momentum_Hessian(self, mom_pert_strength):
-        """Compute the phase-space momentum Hessian by central finite difference.
-
-        Requires parameters['hamiltonian'] == 'phase-space'.
-
-        Parameters
-        ----------
-        mom_pert_strength : float
-            Step size for nuclear momentum perturbations (a.u.).
-
-        Returns
-        -------
-        mom_Hessian : ndarray, shape (3*natom, 3*natom)
-            Second derivative of total energy w.r.t. nuclear momenta [E_h / (m_e a_0 / hbar)^2].
-        """
-        return compute_energy_derivative(self.parameters, 'P_nuc', mom_pert_strength, 'P_nuc', mom_pert_strength)
-
-    def compute_ps_AAT(self, mag_pert_strength, mom_pert_strength, print_level=0):
-        """Compute phase-space AATs by finite difference w.r.t. magnetic field and nuclear momentum.
-
-        Requires parameters['hamiltonian'] == 'phase-space'.
-
-        Parameters
-        ----------
-        mag_pert_strength : float
-            Step size for magnetic field perturbations (a.u.).
-        mom_pert_strength : float
-            Step size for nuclear momentum perturbations (a.u.).
-        print_level : int, optional
-            Verbosity level (default 0).
-
-        Returns
-        -------
-        ps_AAT : ndarray, shape (3*natom, 3)
-            Phase-space atomic axial tensor, the nuclear-momentum derivative of the magnetic dipole -dE/dH.
-        """
-        return -compute_energy_derivative(self.parameters, 'P_nuc', mom_pert_strength, 'F_mag', mag_pert_strength,
-                                          print_level=print_level)
-
-    def compute_ps_DO_AAT(self, mag_pert_strength, mom_pert_strength, print_level=0):
-        """Compute phase-space AATs using the distributed-origin magnetic gauge.
-
-        Requires parameters['hamiltonian'] == 'phase-space'.
-
-        Parameters
-        ----------
-        mag_pert_strength : float
-            Step size for magnetic field perturbations (a.u.).
-        mom_pert_strength : float
-            Step size for nuclear momentum perturbations (a.u.).
-        print_level : int, optional
-            Verbosity level (default 0).
-
-        Returns
-        -------
-        ps_AAT : ndarray, shape (3*natom, 3)
-            Distributed-origin phase-space atomic axial tensor.
-
-        Notes
-        -----
-        In Stephens's distributed-origin gauge the rows of atom A are computed with the magnetic gauge origin on
-        atom A, so each atom's three rows are a separate derivative with parameters['gauge_origin'] at that atom.
-        """
-        geom, _, _, _, _ = self.molecule.to_arrays()
-        rows = []
-        for A in range(self.natom):
-            parameters_A = dict(self.parameters, gauge_origin=list(geom[A]))
-            rows.append(-compute_energy_derivative(parameters_A, 'P_nuc', mom_pert_strength, 'F_mag', mag_pert_strength,
-                                                   first_components=range(3 * A, 3 * A + 3), print_level=print_level))
-        return np.concatenate(rows)
 
     def compute_displaced_states(self, key, pert_strength):
         """Solve the phase-corrected wavefunction at +/- a step along every component of one perturbed parameter.
@@ -406,45 +326,3 @@ class finite_difference(object):
         return DisplacedWavefunctions(nuc_C[0], nuc_C[1], nuc_basis[0], nuc_basis[1], nuc_T[0], nuc_T[1],
                                       field_C[0], field_C[1], field_basis[0], field_basis[1], field_T[0], field_T[1],
                                       nuc_pert_strength, field_pert_strength)
-
-    def compute_Nuclear_Gradient(self, nuc_pert_strength):
-        """Compute the nuclear energy gradient by central finite difference.
-
-        Parameters
-        ----------
-        nuc_pert_strength : float
-            Step size for nuclear coordinate displacements (bohr).
-
-        Returns
-        -------
-        gradient : ndarray, shape (natom, 3)
-            First derivative of total energy w.r.t. nuclear coordinates [E_h / a_0].
-        nuc_pos_C, nuc_neg_C : list of ndarray
-            Displaced MO coefficient matrices.
-        nuc_pos_basis, nuc_neg_basis : list
-            Displaced Psi4 basis set objects.
-        nuc_pos_T, nuc_neg_T : list
-            Displaced amplitude lists.
-        """
-        E, C, basis, T = self.compute_displaced_states('geom', nuc_pert_strength)
-        gradient = central_difference(E[0], E[1], nuc_pert_strength).reshape(self.natom, 3)
-        return gradient, C[0], C[1], basis[0], basis[1], T[0], T[1]
-
-    def compute_Magnetic_Field_Gradient(self, mag_pert_strength):
-        """Compute the magnetic field energy gradient by central finite difference.
-
-        Parameters
-        ----------
-        mag_pert_strength : float
-            Step size for magnetic field perturbations (a.u.).
-
-        Returns
-        -------
-        gradient : ndarray, shape (3,)
-        mag_pos_C, mag_neg_C : list of ndarray
-        mag_pos_basis, mag_neg_basis : list
-        mag_pos_T, mag_neg_T : list
-        """
-        E, C, basis, T = self.compute_displaced_states('F_mag', mag_pert_strength)
-        gradient = central_difference(E[0], E[1], mag_pert_strength)
-        return gradient, C[0], C[1], basis[0], basis[1], T[0], T[1]

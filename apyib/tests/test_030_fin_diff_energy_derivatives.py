@@ -2,9 +2,12 @@ import numpy as np
 import psi4
 import pytest
 import apyib
+from apyib.fin_diff import compute_energy_derivative
+from apyib.perturbations import (EnergyDerivative, NUCLEAR_GRADIENT, MAGNETIC_FIELD_GRADIENT, HESSIAN,
+                                 LENGTH_GAUGE_APT, MOMENTUM_HESSIAN, PHASE_SPACE_AAT)
 from ..data.molecules import *
 
-# Finite-difference energy derivatives that had no tests before the finite-difference solver was generalized.
+# The general finite-difference energy-derivative driver, fin_diff.compute_energy_derivative, and the displaced states.
 
 
 def _parameters(method):
@@ -34,36 +37,44 @@ def _finite_difference(parameters):
     return apyib.fin_diff.finite_difference(parameters, basis, C)
 
 
-@pytest.mark.parametrize('method', ['RHF', 'MP2'])
-def test_nuclear_gradient(method):
-    # Reference: Psi4's analytic gradient for the same energy (conventional integrals, as apyib uses).
-    parameters = _parameters(method)
+def _psi4_gradient(method):
     psi4.core.clean_options()
     psi4.set_options({'basis': 'STO-3G', 'scf_type': 'pk', 'mp2_type': 'conv', 'e_convergence': 1e-12,
                       'd_convergence': 1e-12})
-    psi4.geometry(parameters['geom'])
-    gradient_ref = psi4.gradient('scf' if method == 'RHF' else 'mp2').np
+    psi4.geometry(_parameters(method)['geom'])
+    return psi4.gradient('scf' if method == 'RHF' else 'mp2').np.ravel()
 
-    gradient, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T = \
-        _finite_difference(parameters).compute_Nuclear_Gradient(0.0001)
+
+@pytest.mark.parametrize('method', ['RHF', 'MP2'])
+def test_nuclear_gradient(method):
+    # Reference: Psi4's analytic gradient for the same energy (conventional integrals, as apyib uses).
+    gradient_ref = _psi4_gradient(method)
+    gradient = compute_energy_derivative(_parameters(method), NUCLEAR_GRADIENT, (0.0001,))
     assert np.max(np.abs(gradient_ref)) > 1e-2
     assert np.max(np.abs(gradient - gradient_ref)) < 1e-7
-    assert len(nuc_pos_C) == len(nuc_neg_T) == 9
+
+
+def test_displaced_states_gradient():
+    # The phase-corrected displaced states carry the same energies, so their central difference is the gradient too.
+    E, C, basis, T = _finite_difference(_parameters('MP2')).compute_displaced_states('geom', 0.0001)
+    gradient = apyib.fin_diff.central_difference(E[0], E[1], 0.0001)
+    assert np.max(np.abs(gradient - _psi4_gradient('MP2'))) < 1e-7
+    nbf = 7
+    assert [c.shape for c in C[0] + C[1]] == [(nbf, nbf)] * 18
+    assert [b.nbf() for b in basis[0] + basis[1]] == [nbf] * 18
 
 
 @pytest.mark.parametrize('method', ['RHF', 'CISD'])
 def test_magnetic_field_gradient(method):
     # A closed-shell energy is even in the magnetic field (E(H) = E(-H) by time reversal), so dE/dH = 0 at H = 0.
-    gradient, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = \
-        _finite_difference(_parameters(method)).compute_Magnetic_Field_Gradient(0.0001)
+    gradient = compute_energy_derivative(_parameters(method), MAGNETIC_FIELD_GRADIENT, (0.0001,))
     assert np.max(np.abs(gradient)) < 1e-8
-    assert len(mag_pos_C) == len(mag_neg_T) == 3
 
 
 def test_momentum_Hessian():
     # Reference: the analytic phase-space momentum Hessian (ps_analytic_hessian), an independent route.
     W_ref = apyib.ps_analytic_hessian.analytic_derivative(_phase_space_parameters('common-origin')).compute_RHF_momentum_Hessian()
-    W = _finite_difference(_phase_space_parameters('common-origin')).compute_momentum_Hessian(0.001)
+    W = compute_energy_derivative(_phase_space_parameters('common-origin'), MOMENTUM_HESSIAN, (0.001, 0.001))
     assert np.max(np.abs(W_ref)) > 1e-4
     assert np.max(np.abs(W - W_ref)) < 2e-7
 
@@ -96,14 +107,15 @@ ps_DO_AAT_ref = np.array(
 
 
 def test_ps_AAT():
-    I = _finite_difference(_phase_space_parameters('common-origin')).compute_ps_AAT(0.001, 0.01)
+    I = compute_energy_derivative(_phase_space_parameters('common-origin'), PHASE_SPACE_AAT, (0.01, 0.001))
     assert np.max(np.abs(I - ps_AAT_ref)) < 1e-8
 
 
 def test_ps_DO_AAT():
     # The distributed origin moves the magnetic gauge origin onto the atom whose momentum is stepped; it changes the
     # tensor (the two references differ by ~1e-4), so a run that silently kept the common origin would fail here.
-    I_DO = _finite_difference(_phase_space_parameters('distributed-origin')).compute_ps_DO_AAT(0.001, 0.01)
+    I_DO = compute_energy_derivative(_phase_space_parameters('distributed-origin'), PHASE_SPACE_AAT, (0.01, 0.001),
+                                     distributed_origin=True)
     assert np.max(np.abs(ps_DO_AAT_ref - ps_AAT_ref)) > 1e-5
     assert np.max(np.abs(I_DO - ps_DO_AAT_ref)) < 1e-8
 
@@ -143,42 +155,73 @@ def _block(first_key, n_first, second_key, n_second):
 
 
 def test_first_derivative_stencil(quadratic_energy):
-    gradient = apyib.fin_diff.compute_energy_derivative(_parameters('RHF'), 'geom', 1e-3)
+    gradient = compute_energy_derivative(_parameters('RHF'), NUCLEAR_GRADIENT, (1e-3,))
     assert np.allclose(gradient, _b[0:9], rtol=0, atol=1e-10)
-    gradient = apyib.fin_diff.compute_energy_derivative(_parameters('RHF'), 'F_mag', 1e-3)
+    gradient = compute_energy_derivative(_parameters('RHF'), MAGNETIC_FIELD_GRADIENT, (1e-3,))
     assert np.allclose(gradient, _b[12:15], rtol=0, atol=1e-10)
 
 
 def test_second_derivative_stencil(quadratic_energy):
-    fd = apyib.fin_diff.finite_difference(_parameters('RHF'), None, None)
     # Same coordinate twice (the wide stencil on the diagonal) and two different quantities.
-    assert np.allclose(fd.compute_Hessian(1e-3), _block('geom', 9, 'geom', 9), rtol=0, atol=1e-8)
+    hessian = compute_energy_derivative(_parameters('RHF'), HESSIAN, (1e-3, 1e-3))
+    assert np.allclose(hessian, _block('geom', 9, 'geom', 9), rtol=0, atol=1e-8)
     # The APT is the dipole derivative, -d^2E/(dR dF).
-    assert np.allclose(fd.compute_APT(1e-3, 2e-3), -_block('geom', 9, 'F_el', 3), rtol=0, atol=1e-8)
+    apt = compute_energy_derivative(_parameters('RHF'), LENGTH_GAUGE_APT, (1e-3, 2e-3))
+    assert np.allclose(apt, -_block('geom', 9, 'F_el', 3), rtol=0, atol=1e-8)
 
 
 def test_component_selection(quadratic_energy):
-    block = apyib.fin_diff.compute_energy_derivative(_parameters('RHF'), 'geom', 1e-3, 'F_el', 1e-3,
-                                                    first_components=[4, 7], second_components=[2])
-    assert np.allclose(block, _A[[4, 7]][:, [9 + 2]], rtol=0, atol=1e-8)
+    block = compute_energy_derivative(_parameters('RHF'), LENGTH_GAUGE_APT, (1e-3, 1e-3), components=([7, 4], [2]))
+    assert np.allclose(block, -_A[[7, 4]][:, [9 + 2]], rtol=0, atol=1e-8)
 
 
 def test_phase_space_stencils(quadratic_energy):
-    fd = apyib.fin_diff.finite_difference(_phase_space_parameters('common-origin'), None, None)
-    assert np.allclose(fd.compute_momentum_Hessian(1e-2), _block('P_nuc', 9, 'P_nuc', 9), rtol=0, atol=1e-8)
-    assert np.allclose(fd.compute_ps_AAT(1e-3, 1e-2), -_block('P_nuc', 9, 'F_mag', 3), rtol=0, atol=1e-8)
+    parameters = _phase_space_parameters('common-origin')
+    W = compute_energy_derivative(parameters, MOMENTUM_HESSIAN, (1e-2, 1e-2))
+    assert np.allclose(W, _block('P_nuc', 9, 'P_nuc', 9), rtol=0, atol=1e-8)
+    I = compute_energy_derivative(parameters, PHASE_SPACE_AAT, (1e-2, 1e-3))
+    assert np.allclose(I, -_block('P_nuc', 9, 'F_mag', 3), rtol=0, atol=1e-8)
 
 
 def test_distributed_origin_rows(quadratic_energy):
     # Rows of atom A must be differentiated with the gauge origin on atom A, so they carry -R_A,x on top of the
     # common-origin result (see the gauge_origin term of _quadratic_energy).
     parameters = _phase_space_parameters('distributed-origin')
-    fd = apyib.fin_diff.finite_difference(parameters, None, None)
     R_x = np.repeat(psi4.geometry(parameters['geom']).geometry().np[:, 0], 3)
     assert np.max(np.abs(R_x)) > 1e-1
     expected = -_block('P_nuc', 9, 'F_mag', 3) - R_x[:, None]
-    assert np.allclose(fd.compute_ps_DO_AAT(1e-3, 1e-2), expected, rtol=0, atol=1e-8)
+    I_DO = compute_energy_derivative(parameters, PHASE_SPACE_AAT, (1e-2, 1e-3), distributed_origin=True)
+    assert np.allclose(I_DO, expected, rtol=0, atol=1e-8)
     assert 'gauge_origin' not in parameters
+    # Rows requested out of atom order come back in the requested order.
+    rows = [8, 0, 4, 3]
+    I_DO = compute_energy_derivative(parameters, PHASE_SPACE_AAT, (1e-2, 1e-3), components=(rows, None),
+                                     distributed_origin=True)
+    assert np.allclose(I_DO, expected[rows], rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize('parameters, derivative, message', [
+    (_phase_space_parameters('common-origin'), PHASE_SPACE_AAT, 'magnetic_gauge_origin'),
+    (_phase_space_parameters('distributed-origin'), MOMENTUM_HESSIAN, 'needs a magnetic field'),
+    (_phase_space_parameters('distributed-origin'), EnergyDerivative('field-first', ('F_mag', 'P_nuc'), -1),
+     'per-atom first parameter'),
+])
+def test_distributed_origin_raises(parameters, derivative, message):
+    with pytest.raises(ValueError, match=message):
+        compute_energy_derivative(parameters, derivative, (1e-2, 1e-3), distributed_origin=True)
+
+
+def test_energy_derivative_raises():
+    with pytest.raises(ValueError, match='needs 2 step sizes'):
+        compute_energy_derivative(_parameters('RHF'), HESSIAN, (1e-3,))
+    with pytest.raises(ValueError, match='components needs 2 entries'):
+        compute_energy_derivative(_parameters('RHF'), HESSIAN, (1e-3, 1e-3), components=([0],))
+    with pytest.raises(ValueError, match='cannot step'):
+        EnergyDerivative('typo', ('geom', 'F_elec'), +1)
+    with pytest.raises(ValueError, match='one or two'):
+        EnergyDerivative('third', ('geom', 'geom', 'geom'), +1)
+    with pytest.raises(ValueError, match='sign'):
+        EnergyDerivative('half', ('geom',), 0.5)
 
 
 def test_displace():

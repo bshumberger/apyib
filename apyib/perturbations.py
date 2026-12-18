@@ -1,4 +1,4 @@
-"""Contains the descriptions of the fields that are paired with nuclear displacements in atomic tensors."""
+"""Contains the descriptions of the perturbed parameters, the energy derivatives, and the fields of atomic tensors."""
 
 from dataclasses import dataclass
 from typing import Callable
@@ -9,6 +9,15 @@ import numpy as np
 LEVI_CIVITA = np.array([[[0, 0, 0], [0, 0, 1], [0, -1, 0]],
                         [[0, 0, -1], [0, 0, 0], [1, 0, 0]],
                         [[0, 1, 0], [-1, 0, 0], [0, 0, 0]]])
+
+# The parameters a finite difference can step, with the physical quantity each one holds. Nuclear positions and nuclear
+# momenta have 3*natom components (atom = component // 3, direction = component % 3); the fields have three.
+PERTURBED_PARAMETERS = {'geom': 'nuclear position',
+                        'F_el': 'electric field',
+                        'F_mag': 'magnetic field',
+                        'F_mom': 'vector potential (momentum field)',
+                        'P_nuc': 'nuclear momentum'}
+PER_ATOM_PARAMETERS = frozenset({'geom', 'P_nuc'})
 
 
 def compute_AAT_nuclear_term(geom, Z):
@@ -91,3 +100,52 @@ MAGNETIC_FIELD = FieldPerturbation(name='AAT', field_key='F_mag', overlap_prefac
 
 VECTOR_POTENTIAL = FieldPerturbation(name='VG APT', field_key='F_mom', overlap_prefactor=2,
                                      compute_nuclear_term=compute_VG_APT_nuclear_term)
+
+
+@dataclass(frozen=True)
+class EnergyDerivative:
+    """A first or second derivative of the total energy with respect to perturbed parameters.
+
+    Attributes
+    ----------
+    name : str
+        Name of the property, used in printed output and error messages.
+    stepped_parameters : tuple of str
+        One or two keys of PERTURBED_PARAMETERS, in the order of differentiation; the result is indexed the same way.
+    sign : int
+        +1 or -1 multiplying the energy derivative. -1 where the property is the derivative of a dipole, since a dipole
+        is minus the energy derivative with respect to its field (mu = -dE/dF).
+    """
+    name: str
+    stepped_parameters: tuple
+    sign: int
+
+    def __post_init__(self):
+        if len(self.stepped_parameters) not in (1, 2):
+            raise ValueError(f"{self.name}: an energy derivative steps one or two parameters, "
+                             f"not {len(self.stepped_parameters)}.")
+        for key in self.stepped_parameters:
+            if key not in PERTURBED_PARAMETERS:
+                raise ValueError(f"{self.name}: cannot step '{key}'; the perturbed parameters are "
+                                 f"{sorted(PERTURBED_PARAMETERS)}.")
+        if self.sign not in (+1, -1):
+            raise ValueError(f"{self.name}: sign must be +1 or -1, not {self.sign}.")
+
+
+# dE/dR [E_h / a_0], indexed by Cartesian coordinate 0 ... 3*natom-1.
+NUCLEAR_GRADIENT = EnergyDerivative(name='nuclear gradient', stepped_parameters=('geom',), sign=+1)
+
+# dE/dH, indexed by field direction.
+MAGNETIC_FIELD_GRADIENT = EnergyDerivative(name='magnetic field gradient', stepped_parameters=('F_mag',), sign=+1)
+
+# d^2E/(dR dR) [E_h / a_0^2].
+HESSIAN = EnergyDerivative(name='Hessian', stepped_parameters=('geom', 'geom'), sign=+1)
+
+# P[alpha, beta] = d mu_beta / dR_alpha = -d^2E/(dR_alpha dF_beta), the length-gauge APT.
+LENGTH_GAUGE_APT = EnergyDerivative(name='LG APT', stepped_parameters=('geom', 'F_el'), sign=-1)
+
+# d^2E/(dP dP) for the phase-space Hamiltonian [E_h / (m_e a_0 / hbar)^2].
+MOMENTUM_HESSIAN = EnergyDerivative(name='momentum Hessian', stepped_parameters=('P_nuc', 'P_nuc'), sign=+1)
+
+# The nuclear-momentum derivative of the magnetic dipole, -d^2E/(dP_alpha dH_beta), for the phase-space Hamiltonian.
+PHASE_SPACE_AAT = EnergyDerivative(name='phase-space AAT', stepped_parameters=('P_nuc', 'F_mag'), sign=-1)

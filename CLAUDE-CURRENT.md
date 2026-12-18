@@ -2,18 +2,25 @@
 
 Current status and open items. Newest first; dates absolute.
 
-## 2026-12-18 10:30 -- General finite-difference driver (branch `consolidate-fd-tensors`, not committed)
+## 2026-12-18 11:30 -- Finite-difference energy derivatives as data (branch `consolidate-fd-tensors`)
 
-All energy derivatives in `fin_diff.py` and `parallel.py` go through `compute_energy_derivative`;
-bit-for-bit identical to the old code. Awaiting review and commit approval; branch not pushed.
+Committed b449d82: general driver, bit-for-bit identical. Uncommitted on top: `EnergyDerivative` table,
+one `compute_energy_derivative(parameters, derivative, steps, ...)` call, property methods and parallel
+Hessian/APT removed. Branch not pushed.
 
 ### TO-DO
 
-- [ ] `compute_ps_DO_AAT` only moves the gauge origin when `parameters['magnetic_gauge_origin'] ==
-      'distributed-origin'` (`hamiltonian.py` ~86). Without it the result silently equals `compute_ps_AAT`.
-      Proposed: raise in `compute_ps_DO_AAT` if the setting is missing. Needs user decision.
-- [ ] `compute_Magnetic_Field_Gradient` stores a complex energy into a real array (ComplexWarning, imaginary part
-      dropped). Same as before the refactor. Needs decision whether the energy is meant to be real.
+- [ ] Phase-space Hamiltonian as an ordinary perturbation (user, 2026-12-18): most of the phase-space block of
+      `hamiltonian.py` builds an integral that then enters the Hamiltonian the way a dipole does, so `P_nuc` should
+      become a perturbation like `F_el` / `F_mag`. When done, revisit the `P_nuc` special cases in
+      `fin_diff.displace` (phase-space check, zero-momentum start).
+- [ ] User scripts outside the repo call the removed methods (`compute_Hessian`, `compute_APT`, `compute_ps_AAT`,
+      `compute_ps_DO_AAT`, gradients), e.g. `~/Documents/Projects/phase_space_VCD/initial_hf_testing/apyib_input.py`.
+      They need the new call when next run.
+- [ ] `compute_displaced_states` stores the total energy in a real array; in a magnetic field the energy is complex
+      and the imaginary part is dropped with a ComplexWarning (as before the refactor). Needs decision whether the
+      energy is meant to be real.
+- [x] 2026-12-18: distributed origin without `magnetic_gauge_origin == 'distributed-origin'` now raises.
 - [ ] Stage two (analytic consolidation, general CPHF) still pending.
 
 ## 2026-12-17 -- Spatial LU AATs added (branch `lu`, committed 70477da)
