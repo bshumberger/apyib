@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aats.py` (`AAT`) and `vg_apts_fd.py` (`VG_APT`), and `fin_diff.compute_AAT`,
   `fin_diff.compute_VG_APT`, `parallel.compute_parallel_aats`,
   `parallel.compute_parallel_vg_apt`, superseded by the consolidated code above.
+- `attic/aats.py`, `attic/rotational_strength.py`, and `attic/finite_difference.py`,
+  the 2024 Hartree-Fock finite-difference AAT code, superseded by `fin_diff.py` and
+  `fin_diff_tensors.py` (`attic/finite_difference.py` no longer imported).
 - Python 3.10 support. Python 3.10 reached end of life in October 2026, and
   conda-forge no longer builds Psi4 for it. The last Psi4 3.10 build accepts
   `einsums` 1.1.6, which it was not built against, so `import psi4` fails.

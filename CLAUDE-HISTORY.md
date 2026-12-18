@@ -2,6 +2,13 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-18 -- Obsolete finite-difference attic scripts removed (branch `consolidate-fd-tensors`)
+
+- Removed `attic/aats.py`, `attic/rotational_strength.py`, `attic/finite_difference.py`
+  (2024 HF finite-difference AAT code, superseded by `fin_diff.py` / `fin_diff_tensors.py`).
+  Kept `attic/analytic.py` (analytic; to be judged in stage two). Cleared untracked
+  `__pycache__` files of the deleted modules.
+
 ## 2026-12-17 -- Finite-difference AAT / VG APT consolidation (branch `consolidate-fd-tensors`)
 
 - Added `apyib/perturbations.py`, `apyib/fin_diff_tensors.py`, `apyib/tests/test_029_perturbations.py`.

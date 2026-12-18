@@ -281,7 +281,7 @@ CPHF sign conventions are the same as for AATs (`sign=-1, ov_sign=+1, dep_sign=-
 
 ### Phase Correction
 
-Finite-difference AAT calculations require phase alignment of MO coefficients across displaced geometries. `utils.compute_phase()` and `utils.compute_mo_overlap()` handle this. The `attic/` directory contains older standalone scripts.
+Finite-difference AAT calculations require phase alignment of MO coefficients across displaced geometries. `utils.compute_phase()` and `utils.compute_mo_overlap()` handle this. The `attic/` directory keeps `analytic.py`, the legacy analytic Hessian/AAT code.
 
 ### Test Data
 
