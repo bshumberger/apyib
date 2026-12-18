@@ -104,10 +104,6 @@ def displace(parameters, steps):
             nuclear_steps.append((component, step))
             continue
         if key == 'P_nuc':
-            # The nuclear momentum enters the energy only through the phase-space Hamiltonian; stepping it in any other
-            # Hamiltonian would return a zero derivative with no error.
-            if displaced.get('hamiltonian') != 'phase-space':
-                raise ValueError("Stepping the nuclear momentum P_nuc requires parameters['hamiltonian'] == 'phase-space'.")
             if displaced.get('P_nuc') is None:
                 displaced['P_nuc'] = [[0.0, 0.0, 0.0] for _ in range(n // 3)]
             displaced['P_nuc'][component // 3][component % 3] += step

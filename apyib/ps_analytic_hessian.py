@@ -5,6 +5,7 @@ import psi4
 import gc
 import opt_einsum as oe
 from apyib.hamiltonian import Hamiltonian
+from apyib.integrals import compute_phase_space_coupling
 from apyib.hf_wfn import hf_wfn
 from apyib.mp2_wfn import mp2_wfn
 from apyib.ci_wfn import ci_wfn
@@ -23,8 +24,8 @@ class analytic_derivative(object):
         Parameters
         ----------
         parameters : dict
-            Calculation parameters (see :func:`apyib.energy.energy`).
-            Must include ``'hamiltonian': 'phase-space'`` for phase-space runs.
+            Calculation parameters (see :func:`apyib.energy.energy`), including the grid and locality keys
+            of integrals.compute_phase_space_coupling.
         """
         # Set calculation parameters.
         self.parameters = parameters
@@ -33,6 +34,10 @@ class analytic_derivative(object):
         self.H = Hamiltonian(self.parameters)
         self.wfn = hf_wfn(self.H)
         E_SCF, self.C = self.wfn.solve_SCF(self.parameters)
+
+        # Gamma at P = 0; the Hamiltonian builds it only for a nonzero nuclear momentum.
+        self.phase_space_coupling = compute_phase_space_coupling(self.parameters, self.H.molecule, self.H.basis_set,
+                                                                 self.H.S)
 
 
 
@@ -91,8 +96,8 @@ class analytic_derivative(object):
         F_bare = oe.contract('mp,mn,nq->pq', np.conjugate(C), self.H.T + V_bare,C) + oe.contract('piqi->pq', 2 * ERI[:,o,:,o] - ERI.swapaxes(2,3)[:,o,:,o])
 
         # Compute Gamma and Gamma tilde in the MO basis.
-        Gamma = oe.contract('mp,abmn,nq->abpq', np.conjugate(C), self.H.G, C)
-        Zeta_tilde = oe.contract('mp,abmn,nq->abpq', np.conjugate(C), self.H.zeta_tilde, C)
+        Gamma = oe.contract('mp,abmn,nq->abpq', np.conjugate(C), self.phase_space_coupling.Gamma, C)
+        Zeta_tilde = oe.contract('mp,abmn,nq->abpq', np.conjugate(C), self.phase_space_coupling.zeta_tilde, C)
 
         # Use the MintsHelper to get the AO integrals from Psi4.
         mints = psi4.core.MintsHelper(self.H.basis_set)
@@ -119,7 +124,7 @@ class analytic_derivative(object):
 
                 else:
                     # Compute the perturbation-dependent B matrix for the CPHF coefficients.
-                    B = Gamma[N1][a][v,o] / self.H.M[N1]
+                    B = Gamma[N1][a][v,o] / self.phase_space_coupling.masses[N1]
 
                     # Solve for the independent-pairs of the CPHF U-coefficient matrix.
                     U_Pa = np.zeros((nbf,nbf))
@@ -129,11 +134,11 @@ class analytic_derivative(object):
                     # Solve for the dependent-pairs of the CPHF U-coefficient matrix.
                     if self.parameters['freeze_core'] == True or orbitals == 'canonical':
                         D = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1,1)) + np.eye(no)
-                        B = - (Gamma[N1][a][o,o] / self.H.M[N1]) + oe.contract('em,iejm->ij', U_Pa[v,o], A.swapaxes(1,2)[o,v,o,o])
+                        B = - (Gamma[N1][a][o,o] / self.phase_space_coupling.masses[N1]) + oe.contract('em,iejm->ij', U_Pa[v,o], A.swapaxes(1,2)[o,v,o,o])
                         U_Pa[o,o] += B/D
 
                         D = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1,1)) + np.eye(nv)
-                        B = - (Gamma[N1][a][v,v] / self.H.M[N1]) + oe.contract('em,aebm->ab', U_Pa[v,o], A.swapaxes(1,2)[v,v,v,o])
+                        B = - (Gamma[N1][a][v,v] / self.phase_space_coupling.masses[N1]) + oe.contract('em,aebm->ab', U_Pa[v,o], A.swapaxes(1,2)[v,v,v,o])
                         U_Pa[v,v] += B/D
 
                         for j in range(no):
@@ -165,7 +170,7 @@ class analytic_derivative(object):
 
                             else:
                                 # Compute the perturbation-dependent B matrix for the CPHF coefficients.
-                                B = Gamma[N2][b][v,o] / self.H.M[N2]
+                                B = Gamma[N2][b][v,o] / self.phase_space_coupling.masses[N2]
 
                                 # Solve for the independent-pairs of the CPHF U-coefficient matrix.
                                 U_Pb = np.zeros((nbf,nbf))
@@ -175,11 +180,11 @@ class analytic_derivative(object):
                                 # Solve for the dependent-pairs of the CPHF U-coefficient matrix.
                                 if self.parameters['freeze_core'] == True or orbitals == 'canonical':
                                     D = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1,1)) + np.eye(no)
-                                    B = - (Gamma[N2][b][o,o] / self.H.M[N2]) + oe.contract('em,iejm->ij', U_Pb[v,o], A.swapaxes(1,2)[o,v,o,o])
+                                    B = - (Gamma[N2][b][o,o] / self.phase_space_coupling.masses[N2]) + oe.contract('em,iejm->ij', U_Pb[v,o], A.swapaxes(1,2)[o,v,o,o])
                                     U_Pb[o,o] += B/D
 
                                     D = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1,1)) + np.eye(nv)
-                                    B = - (Gamma[N2][b][v,v] / self.H.M[N2]) + oe.contract('em,aebm->ab', U_Pb[v,o], A.swapaxes(1,2)[v,v,v,o]) 
+                                    B = - (Gamma[N2][b][v,v] / self.phase_space_coupling.masses[N2]) + oe.contract('em,aebm->ab', U_Pb[v,o], A.swapaxes(1,2)[v,v,v,o]) 
                                     U_Pb[v,v] += B/D
 
                                     for j in range(no):
@@ -199,18 +204,18 @@ class analytic_derivative(object):
                             # Symmetric approach to momentum Hessian calculation. Note that all the signs on the equations are changed because these are squared
                             # imaginary quantities.
                             if N1a == N2b:
-                                momentum_Hessian[N1a][N2b] += 1 / self.H.M[N1]
-                            momentum_Hessian[N1a][N2b] -= (4 / self.H.M[N1]) * oe.contract('pi,pi->', U_Pb[:,o], Gamma[N1][a][:,o])
-                            momentum_Hessian[N1a][N2b] -= (4 / self.H.M[N2]) * oe.contract('pi,pi->', U_Pa[:,o], Gamma[N2][b][:,o])
-                            momentum_Hessian[N1a][N2b] += 4 * oe.contract('pi,qi,c,cgpq->', U_Pa[:,o], U_Pb[:,o], np.reciprocal(2 * self.H.M), Zeta_tilde)
+                                momentum_Hessian[N1a][N2b] += 1 / self.phase_space_coupling.masses[N1]
+                            momentum_Hessian[N1a][N2b] -= (4 / self.phase_space_coupling.masses[N1]) * oe.contract('pi,pi->', U_Pb[:,o], Gamma[N1][a][:,o])
+                            momentum_Hessian[N1a][N2b] -= (4 / self.phase_space_coupling.masses[N2]) * oe.contract('pi,pi->', U_Pa[:,o], Gamma[N2][b][:,o])
+                            momentum_Hessian[N1a][N2b] += 4 * oe.contract('pi,qi,c,cgpq->', U_Pa[:,o], U_Pb[:,o], np.reciprocal(2 * self.phase_space_coupling.masses), Zeta_tilde)
                             momentum_Hessian[N1a][N2b] += 4 * oe.contract('pi,qi, pq->', U_Pa[:,o], U_Pb[:,o], F_bare[:,:])
                             momentum_Hessian[N1a][N2b] -= 4 * oe.contract('pi,pi, i->', U_Pa[:,o], U_Pb[:,o], self.wfn.eps[o])
                             momentum_Hessian[N1a][N2b] -= 4 * oe.contract('pi,qj,pqij->', U_Pa[:,o], U_Pb[:,o], 2 * ERI[:,:,o,o] - 2 * ERI[:,o,o,:].swapaxes(1,3) - ERI[:,:,o,o].swapaxes(2,3) + ERI[:,o,:,o].swapaxes(1,2).swapaxes(2,3))
                             #momentum_Hessian[N1a][N2b] -= 4 * oe.contract('pi,qj,pqij->', U_Pa[:,o], U_Pb[:,o], - ERI[:,:,o,o].swapaxes(2,3) + ERI[:,o,:,o].swapaxes(1,2).swapaxes(2,3))
                             # Antisymmetric approach to momentum Hessian calculation.
                             #if N1a == N2b:
-                            #    momentum_Hessian[N1a][N2b] += 1 / self.H.M[N1]
-                            #momentum_Hessian[N1a][N2b] -= (4 / self.H.M[N1]) * oe.contract('pi,pi->', U_Pb[:,o], Gamma[N1][a][:,o])
+                            #    momentum_Hessian[N1a][N2b] += 1 / self.phase_space_coupling.masses[N1]
+                            #momentum_Hessian[N1a][N2b] -= (4 / self.phase_space_coupling.masses[N1]) * oe.contract('pi,pi->', U_Pb[:,o], Gamma[N1][a][:,o])
 
         momentum_Hessian += momentum_Hessian.T
         momentum_Hessian -= 0.5 * np.eye(3*natom) * momentum_Hessian

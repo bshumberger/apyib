@@ -1,0 +1,106 @@
+import numpy as np
+import psi4
+import pytest
+import apyib
+from ..data.molecules import *
+
+# The nuclear momentum as a perturbation of the Hamiltonian, and the basis-free coupling Gamma it builds
+# (Tao et al., J. Chem. Phys. 162, 144111 (2025)).
+
+# Literature masses (u): 16O and 1H from AME2020, electron mass from CODATA 2018. H2O in moldict is ordered O, H, H.
+_U_PER_ELECTRON_MASS = 1 / 5.48579909065e-4
+_M_O = 15.99491461957 * _U_PER_ELECTRON_MASS
+_M_H = 1.00782503223 * _U_PER_ELECTRON_MASS
+
+
+def _parameters(P_nuc=None):
+    parameters = {'geom': moldict["H2O"],
+                  'basis': 'STO-3G',
+                  'method': 'RHF',
+                  'e_convergence': 1e-12,
+                  'd_convergence': 1e-12,
+                  'DIIS': True,
+                  'freeze_core': False,
+                  'F_el': [0.0, 0.0, 0.0],
+                  'F_mag': [0.0, 0.0, 0.0],
+                  'max_iterations': 120,
+                  'ps_bf_partitioning_prefactor': 'charge',
+                  'ps_bf_locality_factor(beta)': 9.0,
+                  'ps_bf_partitioning_factor(sigma)': 2.0,
+                  'spherical_grid_points': 302,
+                  'radial_grid_points': 75,
+                  'grid_pruning_scheme': 'none'}
+    if P_nuc is not None:
+        parameters['P_nuc'] = P_nuc
+    return parameters
+
+
+@pytest.fixture(scope='module')
+def coupling():
+    H = apyib.hamiltonian.Hamiltonian(_parameters([[0.0, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.0]]))
+    return H.phase_space_coupling
+
+
+def test_nuclear_masses(coupling):
+    assert np.allclose(coupling.masses, [_M_O, _M_H, _M_H], rtol=1e-9, atol=0)
+
+
+def test_nuclear_kinetic_energy():
+    # T_nuc = sum_A P_A^2 / 2M_A.
+    H = apyib.hamiltonian.Hamiltonian(_parameters([[0.0, 0.0, 0.3], [0.1, -0.2, 0.0], [0.0, 0.05, -0.1]]))
+    T_nuc_ref = 0.3**2 / (2 * _M_O) + (0.1**2 + 0.2**2) / (2 * _M_H) + (0.05**2 + 0.1**2) / (2 * _M_H)
+    assert np.isclose(H.T_nuc, T_nuc_ref, rtol=1e-9, atol=0)
+
+
+def test_momentum_coupling_term():
+    # With only P_{H1,y} = 0.2 nonzero, the Hamiltonian gains -i P Gamma_{H1,y} / M_H and nothing else.
+    H_ref = apyib.hamiltonian.Hamiltonian(_parameters())
+    H = apyib.hamiltonian.Hamiltonian(_parameters([[0.0, 0.0, 0.0], [0.0, 0.2, 0.0], [0.0, 0.0, 0.0]]))
+    Gamma_H1_y = H.phase_space_coupling.Gamma[1][1]
+    assert np.max(np.abs(Gamma_H1_y)) > 1e-2
+    assert np.max(np.abs(H.V - H_ref.V - (-1j * 0.2 * Gamma_H1_y / _M_H))) < 1e-12
+    for name in ('T', 'S', 'ERI'):
+        assert np.array_equal(getattr(H, name), getattr(H_ref, name))
+
+
+def test_zero_momentum():
+    # At P = 0 the coupling vanishes: no Gamma is built and V is the ordinary one; T_nuc is zero.
+    H_ref = apyib.hamiltonian.Hamiltonian(_parameters())
+    H = apyib.hamiltonian.Hamiltonian(_parameters([[0.0, 0.0, 0.0]] * 3))
+    assert H.phase_space_coupling is None
+    assert np.array_equal(H.V, H_ref.V)
+    assert H.T_nuc == 0.0
+    assert H_ref.phase_space_coupling is None
+    assert not hasattr(H_ref, 'T_nuc')
+
+
+def test_coupling_is_antisymmetric(coupling):
+    # Gamma'_A and Gamma''_A are anti-Hermitian (Eq. 33 and the text after it); in a real AO basis, antisymmetric.
+    for Gamma in (coupling.Gamma_translation, coupling.Gamma_rotation, coupling.Gamma):
+        assert np.max(np.abs(Gamma)) > 1e-2
+        assert np.max(np.abs(Gamma + Gamma.swapaxes(2, 3))) < 1e-12
+    assert np.max(np.abs(coupling.Gamma - coupling.Gamma_translation - coupling.Gamma_rotation)) < 1e-14
+
+
+def test_rotation_factor_sum_rule(coupling):
+    # sum_A Gamma''_A = 0 (Eq. 31): the rotation factors carry no linear momentum.
+    assert np.max(np.abs(coupling.Gamma_rotation.sum(axis=0))) < 1e-12
+
+
+def test_Gamma_tilde(coupling):
+    # (Gamma_tilde S + S Gamma_tilde) / 2 = Gamma, and zeta_tilde = -Gamma_tilde S Gamma_tilde.
+    S = psi4.core.MintsHelper(psi4.core.BasisSet.build(psi4.geometry(moldict["H2O"]), 'BASIS', 'STO-3G')).ao_overlap().np
+    G_tilde = coupling.Gamma_tilde
+    assert np.max(np.abs(0.5 * (G_tilde @ S + S @ G_tilde) - coupling.Gamma)) < 1e-12
+    assert np.max(np.abs(coupling.zeta_tilde + G_tilde @ S @ G_tilde)) < 1e-12
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "Open question (2026-12-18): the Theta p integrals are transposed before antisymmetrizing ('to match Titouan's "
+    "results'), which multiplies Gamma' by -1, so sum_A Gamma'_A = +nabla. Remove this mark if the sign is fixed."))
+def test_translation_factor_sum_rule(coupling):
+    # sum_A Gamma'_A = p / (i hbar) = -nabla (Eqs. 30 and 33), with nabla_mn = <m|d/dr|n> (Psi4 ao_nabla). The grid
+    # error of this sum is ~3e-7 on the (302, 75) grid.
+    basis = psi4.core.BasisSet.build(psi4.geometry(moldict["H2O"]), 'BASIS', 'STO-3G')
+    nabla = np.array([component.np for component in psi4.core.MintsHelper(basis).ao_nabla()])
+    assert np.max(np.abs(coupling.Gamma_translation.sum(axis=0) + nabla)) < 1e-5

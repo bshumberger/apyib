@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `compute_parallel_tensor` return the electronic and nuclear parts separately.
   The biorthonormal (LU) routes now serve VG APTs as well.
 - `vcd.py` takes the AAT nuclear term from `perturbations.compute_AAT_nuclear_term`.
+- The phase-space Hamiltonian is now a nuclear-momentum perturbation: a nonzero
+  `P_nuc` adds `-i P.Gamma/M` to the Hamiltonian, with no switch. The basis-free
+  Gamma moved to `integrals.compute_phase_space_coupling`, returning a
+  `PhaseSpaceCoupling`; `ps_analytic_hessian` builds it directly. Results are
+  unchanged to within SCF convergence (exact at nonzero P).
 - One finite-difference driver, `fin_diff.compute_energy_derivative`, now computes
   every first and second energy derivative (Hessian, APT, nuclear and magnetic
   field gradients, momentum Hessian, phase-space AATs), serially or with a
@@ -74,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - `parallel._hessian_worker` and `parallel._apt_worker` (replaced by the general driver).
+- `parameters['hamiltonian']` and `parameters['ps_formulation']`, and the atomic-orbital phase-space formulation (`ps_ao_locality_factor(w)`),
+  archived in `attic/phase_space_atomic_orbital.py`.
 - `finite_difference.compute_Hessian`, `compute_APT`, `compute_Nuclear_Gradient`,
   `compute_Magnetic_Field_Gradient`, `compute_momentum_Hessian`, `compute_ps_AAT`,
   `compute_ps_DO_AAT`, and `parallel.compute_parallel_hessian` /

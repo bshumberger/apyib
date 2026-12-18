@@ -2,26 +2,34 @@
 
 Current status and open items. Newest first; dates absolute.
 
-## 2026-12-18 11:30 -- Finite-difference energy derivatives as data (branch `consolidate-fd-tensors`)
+## 2026-12-18 14:30 -- Phase space as a nuclear-momentum perturbation (branch `consolidate-fd-tensors`)
 
-Committed b449d82: general driver, bit-for-bit identical. Uncommitted on top: `EnergyDerivative` table,
-one `compute_energy_derivative(parameters, derivative, steps, ...)` call, property methods and parallel
-Hessian/APT removed. Branch not pushed.
+Committed b449d82 (general driver) and 6a9dbca (energy derivatives as data). Uncommitted: `P_nuc` as a Hamiltonian
+perturbation, basis-free Gamma in `integrals.py`, AO formulation archived. Branch not pushed.
 
 ### TO-DO
 
-- [ ] Phase-space Hamiltonian as an ordinary perturbation (user, 2026-12-18): most of the phase-space block of
-      `hamiltonian.py` builds an integral that then enters the Hamiltonian the way a dipole does, so `P_nuc` should
-      become a perturbation like `F_el` / `F_mag`. When done, revisit the `P_nuc` special cases in
-      `fin_diff.displace` (phase-space check, zero-momentum start).
-- [ ] User scripts outside the repo call the removed methods (`compute_Hessian`, `compute_APT`, `compute_ps_AAT`,
-      `compute_ps_DO_AAT`, gradients), e.g. `~/Documents/Projects/phase_space_VCD/initial_hf_testing/apyib_input.py`.
-      They need the new call when next run.
+- [ ] **Gamma sign (open, user to decide).** The basis-free Theta p and Theta L integrals are transposed before
+      antisymmetrizing ("to match Titouan's results"); that multiplies Gamma by -1 relative to Tao et al. 2025 Eq. 33,
+      so sum_A Gamma'_A = +nabla instead of -nabla (Eq. 30), opposite to the archived AO code's own assertion. The AO
+      and basis-free phase-space AATs have opposite signs (10/10 elements). Derivation: d<m>/dP_A = (2/M_A)
+      Im<dPsi/dR_A|dPsi/dH>, so I_Stephens = +(M/2) x phase-space AAT; the user's scripts use -M/2. With -M/2 the
+      transposed basis-free AAT matches the analytic MFP AAT in sign (10/10), the AO one does not (0/10): two
+      compensating sign flips. Proposed fix: drop the six transposes in `compute_phase_space_coupling`, use +M/2 in
+      the conversion, flip the AAT references in test_030, remove the xfail in test_031.
+- [ ] Theta uses one sigma for all atoms; Tao et al. 2024 (JCP 161, 204107) use per-atom sigma_A (1/sigma^2 = 3.79 H,
+      3.27 C, 2.42 O) with mass prefactors, and Tao et al. 2025 use beta = 2 sqrt(2) sigma. A per-atom sigma would be
+      the general form.
+- [ ] The `ps_bf_` prefix on the Gamma parameter names is now redundant (one formulation); renaming breaks scripts.
+- [ ] User scripts outside the repo use removed methods (`compute_Hessian`, `compute_APT`, `compute_ps_AAT`,
+      `compute_ps_DO_AAT`, gradients) and removed keys (`hamiltonian`, `ps_formulation`, now ignored; an `'atomic-orbital'` script silently gets the
+      basis-free Gamma), e.g.
+      `~/Documents/Projects/phase_space_VCD/initial_hf_testing/apyib_input.py`.
 - [ ] `compute_displaced_states` stores the total energy in a real array; in a magnetic field the energy is complex
-      and the imaginary part is dropped with a ComplexWarning (as before the refactor). Needs decision whether the
-      energy is meant to be real.
-- [x] 2026-12-18: distributed origin without `magnetic_gauge_origin == 'distributed-origin'` now raises.
+      and the imaginary part is dropped with a ComplexWarning (as before). Needs decision whether it is meant to be real.
 - [ ] Stage two (analytic consolidation, general CPHF) still pending.
+- [x] 2026-12-18: phase-space Hamiltonian as an ordinary perturbation (`P_nuc` alone, both switches removed).
+- [x] 2026-12-18: distributed origin without `magnetic_gauge_origin == 'distributed-origin'` now raises.
 
 ## 2026-12-17 -- Spatial LU AATs added (branch `lu`, committed 70477da)
 

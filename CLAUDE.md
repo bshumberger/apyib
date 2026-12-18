@@ -51,7 +51,8 @@ parameters = {
     'max_iterations': 120,
     # Optional:
     'isotopes': {atom_idx: mass},  # Isotopic substitutions
-    'P_nuc': ...,                  # Nuclear momentum (phase-space)
+    'P_nuc': ...,                  # Nuclear momentum, natom x 3; nonzero switches on the phase-space coupling
+                                   # (also needs 'spherical_grid_points', 'radial_grid_points', 'grid_pruning_scheme')
 }
 ```
 
@@ -60,7 +61,7 @@ parameters = {
 | Module | Class/Function | Purpose |
 |---|---|---|
 | `config.py` | `validate_parameters()` | Validates the `parameters` dict: checks required keys, rejects unknown methods, fills optional keys with defaults |
-| `hamiltonian.py` | `Hamiltonian` | Builds AO integrals (T, V, S, ERI) via Psi4 MintsHelper; handles field perturbations |
+| `hamiltonian.py` | `Hamiltonian` | Builds AO integrals (T, V, S, ERI) via Psi4 MintsHelper; handles the field perturbations (`F_el`, `F_mag`, `F_mom`) and the nuclear momentum `P_nuc`, which adds `-i P.Gamma/M` to `V` and sets `T_nuc = P^2/2M` |
 | `hf_wfn.py` | `hf_wfn` | RHF SCF with DIIS; stores `C` (MO coefficients) and `eps` (orbital energies) |
 | `mp2_wfn.py` | `mp2_wfn` | MP2 energy and amplitudes (spatial and spin-orbital bases) |
 | `ci_wfn.py` | `ci_wfn` | CID and CISD iterative solvers with DIIS |
@@ -74,10 +75,10 @@ parameters = {
 | `analytic_hessian.py` | `analytic_derivative(AnalyticDerivative)` | Analytic nuclear Hessian for RHF wavefunctions (two implementations: `compute_RHF_Hessian` and `compute_RHF_Hessian_opt`) |
 | `analytic_aats.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic axial tensors (magnetic field response) for RHF, MP2, CID, CISD |
 | `analytic_apts.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic polar tensors in length gauge (LG) and velocity gauge (VG) for RHF, MP2, CID, CISD |
-| `ps_analytic_hessian.py` | `analytic_derivative` | Phase-space momentum Hessian for kinetic-energy-weighted frequencies |
+| `ps_analytic_hessian.py` | `analytic_derivative` | Phase-space momentum Hessian for kinetic-energy-weighted frequencies; builds Gamma itself via `integrals.compute_phase_space_coupling` (agrees with finite difference to ~1e-7 on H2O/STO-3G) |
 | `freq.py` | `frequency` | Computes vibrational frequencies from position and/or momentum Hessians |
 | `vcd.py` | `vcd` | Combines Hessian + APTs + AATs to produce VCD spectral intensities |
-| `integrals.py` | `one_electron_integral()` | Manual (non-Psi4) computation of AO integrals (overlap, dipole, nabla, angular momentum, kinetic, potential) |
+| `integrals.py` | `one_electron_integral()`, `compute_phase_space_coupling()`, `compute_nuclear_masses()` | Manual (non-Psi4) computation of AO integrals (overlap, dipole, nabla, angular momentum, kinetic, potential); the basis-free phase-space coupling Gamma (Tao et al., JCP 162, 144111 (2025)) on a Psi4 DFT grid, returned as `PhaseSpaceCoupling` |
 | `utils.py` | — | DIIS solvers, MO/SO integral transforms (`compute_F_MO`, `compute_ERI_MO`, `compute_F_SO`, `compute_ERI_SO`), MO overlap and phase correction for finite differences, `total_energy()`, `get_slices()`, `line_shape()` (standalone Lorentzian broadening helper for users plotting spectra) |
 
 ### Typical VCD Calculation Flow
@@ -298,6 +299,10 @@ factored implementation and share no algebra with it, so they are not dead code.
 Finite-difference AAT coverage lives in `test_011_AAT.py` (including the LU routes, for the VG APT too), `test_012_AAT_SO.py`, and `test_013_AAT_parallel.py`; `test_029_perturbations.py` checks the nuclear terms by hand.
 
 The energy-derivative driver is covered by `test_030_fin_diff_energy_derivatives.py`: stencil tests against a known quadratic energy (exact derivatives, including the distributed-origin rows), `displace`, `EnergyDerivative` and the driver's errors, plus the nuclear gradient (driver and displaced states) against Psi4, the magnetic-field gradient (zero by time reversal), the momentum Hessian against the analytic one, and recorded regression values for the phase-space AATs (no independent route exists for those).
+
+The phase-space Hamiltonian is covered by `test_031_phase_space_hamiltonian.py`: nuclear masses and `T_nuc` against literature masses, the `-i P.Gamma/M` term in `V`, zero momentum leaving `V` untouched, and Gamma's antisymmetry, Eq. 31 sum rule, and Gamma-tilde relation. The Eq. 30 sum rule (`sum_A Gamma'_A = -nabla`) is a strict xfail: see the Gamma sign question in CLAUDE-CURRENT.md.
+
+**Phase space.** There is no phase-space switch: a nonzero `P_nuc` adds the coupling, like a field. The Gamma^2 term is left out, as in Tao et al., JCP 161, 204107 (2024), p. 4, for the basis-free Gamma. The atomic-orbital Gamma is archived in `attic/phase_space_atomic_orbital.py`.
 
 VG APT coverage lives in `test_012_VG_APT_FD.py` (finite difference), `test_014_VG_APT_parallel.py` (parallel driver), and `test_024/025/026_{MP2,CID,CISD}_VG_APT.py` (analytic, 8 cases each: H2O2/STO-3G and H2O/6-31G*, canonical/non-canonical x frozen-core on/off).
 

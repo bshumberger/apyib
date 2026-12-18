@@ -13,9 +13,6 @@ _VALID_METHODS = (
 _OPTIONAL_DEFAULTS = {
     'isotopes': None,
     'P_nuc': None,
-    'hamiltonian': None,
-    'ps_formulation': None,
-    'ps_ao_locality_factor(w)': None,
     'ps_bf_partitioning_prefactor': None,
     'ps_bf_locality_factor(beta)': None,
     'ps_bf_partitioning_factor(sigma)': None,

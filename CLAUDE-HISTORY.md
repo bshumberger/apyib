@@ -2,6 +2,22 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-18 14:30 -- Nuclear momentum as a Hamiltonian perturbation (branch `consolidate-fd-tensors`)
+
+- `integrals.py`: added `compute_nuclear_masses`, `PhaseSpaceCoupling`, `compute_phase_space_coupling` (the former
+  basis-free block of `Hamiltonian.__init__`, moved verbatim apart from local names; Theta p / Theta L transposes kept).
+- `hamiltonian.py`: phase-space block replaced by the `P_nuc` perturbation (`phase_space_coupling`, `T_nuc`). AO formulation archived to `attic/phase_space_atomic_orbital.py`.
+- `ps_analytic_hessian.py`: computes `phase_space_coupling` itself (`self.H.G`, `.zeta_tilde`, `.M` replaced).
+- `freq.py`: phase-space branch keyed on `momentum_Hessian is not None`. `config.py`: removed `hamiltonian`,
+  `ps_formulation`, `ps_ao_locality_factor(w)`. `fin_diff.displace`: dropped the phase-space check for `P_nuc`.
+- Tests: test_030 phase-space tests moved to basis-free Gamma with recorded references and the analytic momentum
+  Hessian; new test_031 (8 tests, one strict xfail for the Eq. 30 sum rule).
+- Oracle (H2O/STO-3G, grid 302/75): Gamma, Gamma', Gamma'', Gamma_tilde, zeta_tilde, masses, V(P), T_nuc, E(P),
+  ps AAT, ps DO AAT identical to 0.0; E(P=0) 3.3e-13 and momentum Hessian 1.6e-7 (SCF convergence noise, since P = 0
+  no longer adds a zero complex term).
+- Incident: an interrupted probe earlier this session had uncommented the Gamma^2 line in `hamiltonian.py` and not
+  restored it; found during this work, restored from my pre-edit copy (verified equal to HEAD) before the refactor.
+
 ## 2026-12-18 11:30 -- Energy derivatives as data (branch `consolidate-fd-tensors`)
 
 - `perturbations.py`: `PERTURBED_PARAMETERS`, `PER_ATOM_PARAMETERS` moved here from `fin_diff.py`; added

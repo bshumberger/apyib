@@ -24,10 +24,14 @@ def _parameters(method):
 
 
 def _phase_space_parameters(magnetic_gauge_origin):
+    # Basis-free Gamma on a modest grid; P_nuc is absent, so the stepped momenta start from zero.
     parameters = _parameters('RHF')
-    parameters.update({'hamiltonian': 'phase-space',
-                       'ps_formulation': 'atomic-orbital',
-                       'ps_ao_locality_factor(w)': 0.3,
+    parameters.update({'ps_bf_partitioning_prefactor': 'charge',
+                       'ps_bf_locality_factor(beta)': 9.0,
+                       'ps_bf_partitioning_factor(sigma)': 2.0,
+                       'spherical_grid_points': 302,
+                       'radial_grid_points': 75,
+                       'grid_pruning_scheme': 'none',
                        'magnetic_gauge_origin': magnetic_gauge_origin})
     return parameters
 
@@ -71,44 +75,65 @@ def test_magnetic_field_gradient(method):
     assert np.max(np.abs(gradient)) < 1e-8
 
 
-def test_momentum_Hessian():
-    # Reference: the analytic phase-space momentum Hessian (ps_analytic_hessian), an independent route.
-    W_ref = apyib.ps_analytic_hessian.analytic_derivative(_phase_space_parameters('common-origin')).compute_RHF_momentum_Hessian()
-    W = compute_energy_derivative(_phase_space_parameters('common-origin'), MOMENTUM_HESSIAN, (0.001, 0.001))
-    assert np.max(np.abs(W_ref)) > 1e-4
-    assert np.max(np.abs(W - W_ref)) < 2e-7
+# Regression references for the phase-space derivatives, recorded on 2026-12-18 from the code at commit 6a9dbca (before
+# the phase-space Hamiltonian became a nuclear-momentum perturbation), basis-free Gamma with the parameters of
+# _phase_space_parameters, steps 1e-2 (nuclear momentum) and 1e-3 (magnetic field). There is no independent route to
+# these numbers in apyib, so they are not derived; they guard refactoring. The tolerances sit above the finite-difference
+# noise floor, e_convergence / (4 h h): 2.5e-7 for the momentum Hessian (h = 1e-3) and 2.5e-8 for the AATs. Entries near
+# 1e-9 are noise on elements that vanish by symmetry.
+#
+# The AAT references depend on the sign of Gamma, which is an open question (the Theta p and Theta L integrals are
+# transposed, giving sum_A Gamma'_A = +nabla rather than the -nabla of Tao et al. 2025, Eq. 30; see
+# test_031_phase_space_hamiltonian.py). Changing that sign flips both AAT references; the momentum Hessian is even in
+# Gamma and does not change.
+momentum_Hessian_ref = np.array(
+    [[ 3.419131644477602e-05,  3.552713678800501e-08,  2.131628207280301e-08, -7.105427357601002e-09,  0.000000000000000e+00,  7.105427357601002e-08, -1.421085471520200e-08, -7.105427357601002e-09, -1.421085471520200e-08],
+     [ 3.552713678800501e-08,  3.423394900892163e-05, -7.105427357601002e-09, -7.105427357601002e-09,  4.263256414560601e-08,  3.552713678800501e-08,  7.105427357601002e-09,  1.421085471520200e-08,  3.552713678800501e-08],
+     [ 2.131628207280301e-08, -7.105427357601002e-09,  3.416289473534562e-05,  1.421085471520200e-08,  1.421085471520200e-08, -2.131628207280301e-08,  6.394884621840902e-08, -2.131628207280301e-08, -7.105427357601002e-09],
+     [-7.105427357601002e-09, -7.105427357601002e-09,  1.421085471520200e-08,  5.442402084554487e-04, -1.421085471520200e-08,  2.131628207280301e-08, -2.842170943040401e-08, -7.105427357601002e-09,  1.421085471520200e-08],
+     [ 0.000000000000000e+00,  4.263256414560601e-08,  1.421085471520200e-08, -1.421085471520200e-08,  5.441975758913031e-04, -1.421085471520200e-08,  2.842170943040401e-08, -1.421085471520200e-08,  0.000000000000000e+00],
+     [ 7.105427357601002e-08,  3.552713678800501e-08, -2.131628207280301e-08,  2.131628207280301e-08, -1.421085471520200e-08,  5.440057293526479e-04,  4.263256414560601e-08, -7.105427357601002e-09,  0.000000000000000e+00],
+     [-1.421085471520200e-08,  7.105427357601002e-09,  6.394884621840902e-08, -2.842170943040401e-08,  2.842170943040401e-08,  4.263256414560601e-08,  5.442473138828063e-04, -2.842170943040401e-08, -1.421085471520200e-08],
+     [-7.105427357601002e-09,  1.421085471520200e-08, -2.131628207280301e-08, -7.105427357601002e-09, -1.421085471520200e-08, -7.105427357601002e-09, -2.842170943040401e-08,  5.442046813186607e-04, -7.105427357601002e-09],
+     [-1.421085471520200e-08,  3.552713678800501e-08, -7.105427357601002e-09,  1.421085471520200e-08,  0.000000000000000e+00,  0.000000000000000e+00, -1.421085471520200e-08, -7.105427357601002e-09,  5.440199402073631e-04]])
 
-
-# Regression references, recorded from the code at commit fb130cd (2026-12-18) with steps 1e-3 (magnetic field) and
-# 1e-2 (nuclear momentum). There is no independent route to these phase-space AATs in apyib, so they are not derived;
-# they guard the generalization of the finite-difference solver. Entries near 1e-9 are finite-difference noise on
-# elements that vanish by symmetry, which sets the 1e-8 tolerance.
 ps_AAT_ref = np.array(
-    [[ 0.000000000000e+00,  7.105427357601e-10, -1.477431510466e-05],
-     [ 2.842170943040e-09, -7.105427357601e-10, -2.131628207280e-09],
-     [ 2.298463641637e-05,  2.131628207280e-09,  2.131628207280e-09],
-     [-1.421085471520e-09, -7.105427357601e-10,  5.942126790615e-05],
-     [ 1.421085471520e-09, -2.842170943040e-09, -1.523645210000e-04],
-     [-2.491226780421e-04,  2.351690397973e-04, -1.421085471520e-09],
-     [-1.421085471520e-09, -2.131628207280e-09,  5.942482061982e-05],
-     [-4.973799150321e-09,  2.131628207280e-09,  1.523666526282e-04],
-     [-2.491219674994e-04, -2.351711714255e-04,  2.842170943040e-09]])
+    [[-7.105427357601002e-10,  2.131628207280301e-09,  1.784812297955796e-05],
+     [-1.421085471520200e-09,  4.973799150320701e-09, -2.131628207280301e-09],
+     [-2.298392587363196e-05, -0.000000000000000e+00, -7.105427357601002e-10],
+     [ 7.105427357601002e-10, -1.421085471520200e-09, -8.384830607610638e-05],
+     [ 7.105427357601002e-10, -1.421085471520200e-09,  1.332608690063353e-04],
+     [ 2.489969119778834e-04, -2.351185912630172e-04,  2.842170943040401e-09],
+     [-0.000000000000000e+00, -4.263256414560601e-09, -8.384688499063486e-05],
+     [-2.131628207280301e-09,  4.263256414560601e-09, -1.332587373781280e-04],
+     [ 2.489947803496761e-04,  2.351164596348099e-04, -0.000000000000000e+00]])
 
 ps_DO_AAT_ref = np.array(
-    [[ 7.105427357601e-10,  7.105427357601e-10, -1.045705744218e-05],
-     [ 1.421085471520e-09, -7.105427357601e-10, -1.421085471520e-09],
-     [ 2.369588969486e-05,  2.131628207280e-09, -1.421085471520e-09],
-     [-2.842170943040e-09, -7.105427357601e-10,  9.726903726914e-05],
-     [-1.421085471520e-09, -2.131628207280e-09, -1.894925105717e-04],
-     [-1.880131605958e-04,  1.470901622724e-04, -2.842170943040e-09],
-     [-7.105427357601e-10, -7.105427357601e-10,  9.726903726914e-05],
-     [ 1.421085471520e-09, -4.263256414561e-09,  1.894903789434e-04],
-     [-1.880138711385e-04, -1.470922939006e-04, -2.131628207280e-09]])
+    [[ 2.131628207280301e-09,  2.131628207280301e-09,  1.307398633798584e-05],
+     [-2.842170943040401e-09,  4.973799150320701e-09, -1.421085471520200e-09],
+     [-2.368025775467686e-05, -0.000000000000000e+00, -1.421085471520200e-09],
+     [-7.105427357601002e-10, -0.000000000000000e+00, -8.029488185457012e-05],
+     [ 7.105427357601002e-10, -0.000000000000000e+00,  1.240550773218274e-04],
+     [ 1.879023159290227e-04, -1.470624511057395e-04,  4.973799150320701e-09],
+     [-0.000000000000000e+00, -0.000000000000000e+00, -8.029061859815556e-05],
+     [ 1.421085471520200e-09, -0.000000000000000e+00, -1.240607616637135e-04],
+     [ 1.879051580999658e-04,  1.470638721912110e-04,  2.131628207280301e-09]])
+
+
+def test_momentum_Hessian():
+    # Independent reference: the analytic phase-space momentum Hessian (ps_analytic_hessian). They agree to the
+    # finite-difference noise floor (~2.5e-7; measured 1.3e-7 on 2026-12-18).
+    W = compute_energy_derivative(_phase_space_parameters('common-origin'), MOMENTUM_HESSIAN, (0.001, 0.001))
+    W_analytic = apyib.ps_analytic_hessian.analytic_derivative(
+        _phase_space_parameters('common-origin')).compute_RHF_momentum_Hessian()
+    assert np.max(np.abs(W_analytic)) > 1e-4
+    assert np.max(np.abs(W - W_analytic)) < 1e-6
+    assert np.max(np.abs(W - momentum_Hessian_ref)) < 1e-6
 
 
 def test_ps_AAT():
     I = compute_energy_derivative(_phase_space_parameters('common-origin'), PHASE_SPACE_AAT, (0.01, 0.001))
-    assert np.max(np.abs(I - ps_AAT_ref)) < 1e-8
+    assert np.max(np.abs(I - ps_AAT_ref)) < 1e-7
 
 
 def test_ps_DO_AAT():
@@ -117,7 +142,7 @@ def test_ps_DO_AAT():
     I_DO = compute_energy_derivative(_phase_space_parameters('distributed-origin'), PHASE_SPACE_AAT, (0.01, 0.001),
                                      distributed_origin=True)
     assert np.max(np.abs(ps_DO_AAT_ref - ps_AAT_ref)) > 1e-5
-    assert np.max(np.abs(I_DO - ps_DO_AAT_ref)) < 1e-8
+    assert np.max(np.abs(I_DO - ps_DO_AAT_ref)) < 1e-7
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -243,7 +268,6 @@ def test_displace():
     (_parameters('RHF'), [('F_elec', 0, 0.1)], 'Cannot step'),
     (_parameters('RHF'), [('F_el', 3, 0.1)], 'out of range'),
     (_parameters('RHF'), [('geom', 9, 0.1)], 'out of range'),
-    (_parameters('RHF'), [('P_nuc', 0, 0.1)], 'phase-space'),
 ])
 def test_displace_raises(parameters, steps, message):
     with pytest.raises(ValueError, match=message):
