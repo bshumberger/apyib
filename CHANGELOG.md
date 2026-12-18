@@ -56,8 +56,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `compute_parallel_tensor` return the electronic and nuclear parts separately.
   The biorthonormal (LU) routes now serve VG APTs as well.
 - `vcd.py` takes the AAT nuclear term from `perturbations.compute_AAT_nuclear_term`.
+- One finite-difference driver, `fin_diff.compute_energy_derivative`, now computes
+  every first and second energy derivative (Hessian, APT, nuclear and magnetic
+  field gradients, momentum Hessian, phase-space AATs), serially or with a
+  process pool. `fin_diff.displace` applies steps to a copy of the parameters,
+  so finite-difference runs no longer modify the caller's parameters. Results
+  are bit-for-bit unchanged.
 
 ### Removed
+- `parallel._hessian_worker` and `parallel._apt_worker` (replaced by the general driver).
 - `aats.py` (`AAT`) and `vg_apts_fd.py` (`VG_APT`), and `fin_diff.compute_AAT`,
   `fin_diff.compute_VG_APT`, `parallel.compute_parallel_aats`,
   `parallel.compute_parallel_vg_apt`, superseded by the consolidated code above.
@@ -68,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conda-forge no longer builds Psi4 for it. The last Psi4 3.10 build accepts
   `einsums` 1.1.6, which it was not built against, so `import psi4` fails.
   The minimum is now Python 3.11; CI tests 3.11 and 3.12.
+
+### Fixed
+- `compute_ps_AAT` and `compute_ps_DO_AAT` passed `print_level` as `energy`'s
+  `return_H` argument, so any `print_level > 0` crashed.
 
 ## [1.0.0] - 2026-06-19
 

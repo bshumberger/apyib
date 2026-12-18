@@ -2,6 +2,20 @@
 
 Current status and open items. Newest first; dates absolute.
 
+## 2026-12-18 10:30 -- General finite-difference driver (branch `consolidate-fd-tensors`, not committed)
+
+All energy derivatives in `fin_diff.py` and `parallel.py` go through `compute_energy_derivative`;
+bit-for-bit identical to the old code. Awaiting review and commit approval; branch not pushed.
+
+### TO-DO
+
+- [ ] `compute_ps_DO_AAT` only moves the gauge origin when `parameters['magnetic_gauge_origin'] ==
+      'distributed-origin'` (`hamiltonian.py` ~86). Without it the result silently equals `compute_ps_AAT`.
+      Proposed: raise in `compute_ps_DO_AAT` if the setting is missing. Needs user decision.
+- [ ] `compute_Magnetic_Field_Gradient` stores a complex energy into a real array (ComplexWarning, imaginary part
+      dropped). Same as before the refactor. Needs decision whether the energy is meant to be real.
+- [ ] Stage two (analytic consolidation, general CPHF) still pending.
+
 ## 2026-12-17 -- Spatial LU AATs added (branch `lu`, committed 70477da)
 
 `aats.py` gains `compute_spatial_aats_LU`, `convert_spatial_coefficients`,

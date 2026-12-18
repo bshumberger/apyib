@@ -2,6 +2,19 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-18 10:30 -- General finite-difference energy-derivative driver (branch `consolidate-fd-tensors`)
+
+- `fin_diff.py`: added `PERTURBED_PARAMETERS`, `count_components`, `displace`, `evaluate_displaced_energies`,
+  `central_difference`, `compute_energy_derivative`, `_psi4_worker_init` (moved from `parallel.py`), and
+  `finite_difference.compute_displaced_states`. `compute_Hessian`, `compute_APT`, `compute_momentum_Hessian`,
+  `compute_ps_AAT`, `compute_ps_DO_AAT` now call the driver; the two gradients and
+  `compute_displaced_wavefunctions` call `compute_displaced_states`. Signatures and returns unchanged.
+- `parallel.py`: removed `_hessian_worker`, `_apt_worker`; `compute_parallel_hessian/apt` call the driver;
+  `_displacement_worker(parameters, unperturbed_C, key, component, step)` uses `displace`.
+- Fixed: `print_level` passed positionally into `energy`'s `return_H` by the phase-space AATs.
+- New `test_030_fin_diff_energy_derivatives.py` (17 tests).
+- Oracle: every function old vs new on H2O/STO-3G (serial and parallel) identical to 0.0. Mutation: 13/13 caught.
+
 ## 2026-12-18 -- Obsolete finite-difference attic scripts removed (branch `consolidate-fd-tensors`)
 
 - Removed `attic/aats.py`, `attic/rotational_strength.py`, `attic/finite_difference.py`
