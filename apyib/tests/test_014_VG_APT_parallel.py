@@ -28,7 +28,8 @@ def test_parallel_rhf_vg_apt():
      [ 4.159634262571429e-01,  5.127757512159606e-01, -3.686945247916614e-13],
      [ 1.201479612541332e-13,  3.468740297372424e-14,  7.921897971563998e-01]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001)
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -59,7 +60,8 @@ def test_mp2_vg_apt():
      [ 1.611207361557041e-02,  9.920446590869469e-01,  6.822165910867008e-03],
      [ 2.700847434544701e-01, -1.226343130344240e-02,  5.812264689891309e-01]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001, normalization='intermediate')
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001, normalization='intermediate')
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -90,7 +92,8 @@ def test_mp2_vg_apt_full_norm():
      [ 1.592543549673600e-02,  9.921368117109507e-01,  6.743315534874257e-03],
      [ 2.669561512275753e-01, -1.212137486774174e-02,  5.860754093112697e-01]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001)
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -118,7 +121,8 @@ def test_cid_vg_apt():
      [ 4.326121404e-01,  4.907034684e-01,    -0.          ],
      [ 0.          ,     0.          ,         7.761188535e-01]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001, normalization='intermediate')
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001, normalization='intermediate')
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -146,7 +150,8 @@ def test_cid_vg_apt_full_norm():
      [ 4.136154916e-01,  5.135738746e-01,    -0.          ],
      [ 0.          ,     0.          ,         7.859498109e-01]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001)
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -177,7 +182,8 @@ def test_cisd_vg_apt():
      [ 0.0111874311,  0.992898028 ,  0.009361148 ],
      [ 0.2658904911, -0.0111217599,  0.5838446048]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.000001, 0.000001, normalization='intermediate')
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.000001, 0.000001, normalization='intermediate')
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -208,7 +214,8 @@ def test_cisd_vg_apt_full_norm():
      [ 0.0108769087,  0.9930951529,  0.0091067255],
      [ 0.2585103387, -0.0108130603,  0.5953425717]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.000001, 0.000001)
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.000001, 0.000001)
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -240,7 +247,8 @@ def test_mp2_SO_vg_apt():
      [ 1.611207361557041e-02,  9.920446590869469e-01,  6.822165910867008e-03],
      [ 2.700847434544701e-01, -1.226343130344240e-02,  5.812264689891309e-01]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001, normalization='intermediate')
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001, normalization='intermediate')
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -272,7 +280,8 @@ def test_mp2_SO_vg_apt_full_norm():
      [ 1.592543549673600e-02,  9.921368117109709e-01,  6.743315534874257e-03],
      [ 2.669561512275753e-01, -1.212137486774174e-02,  5.860754093112697e-01]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001)
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -293,7 +302,8 @@ def test_cid_SO_vg_apt():
     # Reference values to be computed when this test is unskipped.
     vg_apt_ref = np.zeros((12, 3))
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001, normalization='intermediate')
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001, normalization='intermediate')
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -314,7 +324,8 @@ def test_cid_SO_vg_apt_full_norm():
     # Reference values to be computed when this test is unskipped.
     vg_apt_ref = np.zeros((12, 3))
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.0001, 0.0001)
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -346,7 +357,8 @@ def test_cisd_SO_vg_apt():
      [ 0.0111874311,  0.992898028 ,  0.009361148 ],
      [ 0.2658904911, -0.0111217599,  0.5838446048]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.000001, 0.000001, normalization='intermediate')
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.000001, 0.000001, normalization='intermediate')
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)
 
@@ -378,6 +390,7 @@ def test_cisd_SO_vg_apt_full_norm():
      [ 0.0108769087,  0.9930951529,  0.0091067255],
      [ 0.2585103387, -0.0108130603,  0.5953425717]])
 
-    P = apyib.parallel.compute_parallel_vg_apt(parameters, 0.000001, 0.000001)
+    P_electronic, P_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, 0.000001, 0.000001)
+    P = P_electronic + P_nuclear
 
     assert(np.max(np.abs(P - vg_apt_ref)) < 1e-7)

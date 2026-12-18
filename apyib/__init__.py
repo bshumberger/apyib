@@ -2,7 +2,7 @@
 
 from apyib import config, utils, hamiltonian, integrals
 from apyib import hf_wfn, mp2_wfn, ci_wfn, cc_wfn
-from apyib import energy, fin_diff, aats, vg_apts_fd, parallel
+from apyib import perturbations, energy, fin_diff, fin_diff_tensors, parallel
 from apyib import analytic_base, analytic_aats, analytic_apts, analytic_hessian
 from apyib import ps_analytic_hessian, freq, vcd
 

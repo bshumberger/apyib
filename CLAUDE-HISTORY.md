@@ -2,6 +2,20 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-17 -- Finite-difference AAT / VG APT consolidation (branch `consolidate-fd-tensors`)
+
+- Added `apyib/perturbations.py`, `apyib/fin_diff_tensors.py`, `apyib/tests/test_029_perturbations.py`.
+- `fin_diff.py`: `compute_AAT`, `compute_VG_APT` -> `compute_displaced_wavefunctions(perturbation, ...)`
+  returning `DisplacedWavefunctions`.
+- `parallel.py`: two workers and drivers -> `_displacement_worker`, `compute_parallel_tensor`
+  (returns electronic, nuclear).
+- Removed `apyib/aats.py`, `apyib/vg_apts_fd.py`. Renames: `compute_{spatial,SO}_aats[_LU]` ->
+  `compute_{spatial,SO}_element[_LU]`; `mag_*` -> `field_*`; `*_wfn` (MO coefficients) -> `*_C`;
+  `dH` -> `dF`.
+- `vcd.py`: both inline nuclear AAT loops -> `perturbations.compute_AAT_nuclear_term`.
+- Tests 011-014 moved to the new API; LU tests gain a VG APT case; comments in 020/021/025/026.
+- CLAUDE.md module table, VG APT section, test coverage; CHANGELOG Changed/Removed.
+
 ## 2026-12-17 -- RHF on the LU AAT routes (branch `lu`)
 
 - `aats.py`: `__init__` builds `overlap_uu/up/un/pu/nu` for RHF too;

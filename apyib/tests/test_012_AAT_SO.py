@@ -40,14 +40,11 @@ def test_rhf_SO_aat():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta)
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('SO')
 
     print(aat)
 
@@ -136,14 +133,11 @@ def test_mp2_SO_aat():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta, normalization='intermediate')
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('SO', normalization='intermediate')
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -230,19 +224,11 @@ def test_mp2_SO_aat_full_norm():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    #I_00 = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    #I_0D = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    #I_D0 = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    #I_DD = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta)
-            #I_00[lambd_alpha][beta], I_0D[lambd_alpha][beta], I_D0[lambd_alpha][beta], I_DD[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta)
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('SO')
 
     #aat = I_00 + I_0D + I_D0 + I_DD    
 
@@ -324,14 +310,11 @@ def test_mp2_SO_aat_full_norm():
 #
 #    # Compute finite difference AATs inputs.
 #    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-#    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+#    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 #
 #    # Compute finite difference AATs.
-#    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-#    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-#    for lambd_alpha in range(3 * H.molecule.natom()):
-#        for beta in range(3):
-#            aat[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta, normalization='intermediate')
+#    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+#    aat, aat_nuclear = AATs.compute_tensor('SO', normalization='intermediate')
 #
 #    assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -406,14 +389,11 @@ def test_mp2_SO_aat_full_norm():
 #
 #    # Compute finite difference AATs inputs.
 #    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-#    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+#    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 #
 #    # Compute finite difference AATs.
-#    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-#    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-#    for lambd_alpha in range(3 * H.molecule.natom()):
-#        for beta in range(3):
-#            aat[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta)
+#    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+#    aat, aat_nuclear = AATs.compute_tensor('SO')
 #
 #    assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -456,14 +436,11 @@ def test_cid_SO_aat_full_norm():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.000001, 0.000001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.000001, 0.000001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.000001, 0.000001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta)
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('SO')
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -506,14 +483,11 @@ def test_cisd_SO_aat():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.000001, 0.000001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.000001, 0.000001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.000001, 0.000001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta, normalization='intermediate')
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('SO', normalization='intermediate')
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -556,13 +530,10 @@ def test_cisd_SO_aat_full_norm():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.000001, 0.000001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.000001, 0.000001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.000001, 0.000001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_SO_aats(lambd_alpha, beta)
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('SO')
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-7)

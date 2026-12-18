@@ -158,7 +158,25 @@ dropped prefactors, wrong swap axes, stale G dressing) were all killed by
   intermediate normalisation and does **not** apply to CC. The FD AAT code will need
   a CC-specific branch. See the CCSD section of `CLAUDE.md`.
 
-## 2026-12-17 -- Decisions for the AAT / VG APT consolidation (not started)
+## 2026-12-17 -- AAT / VG APT consolidation, finite-difference stage done (branch `consolidate-fd-tensors`)
+
+- New `perturbations.py` (`FieldPerturbation`, `MAGNETIC_FIELD`, `VECTOR_POTENTIAL`, the two
+  nuclear-term functions), `fin_diff_tensors.py` (`FiniteDifferenceTensor`),
+  `fin_diff.DisplacedWavefunctions` / `compute_displaced_wavefunctions`,
+  `parallel.compute_parallel_tensor`. `aats.py` and `vg_apts_fd.py` removed.
+- Oracle (saved old modules, H2O/STO-3G, every element, both normalizations): AAT
+  identical (0.0) on every route; VG APT within 2e-13 (same arithmetic reordered,
+  amplified by 1/(2 h h) = 5e7). Spin-orbital routes on (H2)2: AAT 0.0, VG APT <= 1e-14.
+- VG APT LU test bound is 1e-11, set from that measured rounding level (LU vs determinant
+  up to 1e-12 for CISD), not 1e-12 as for the AAT.
+- 9 of 9 mutations of the new layers caught.
+- [ ] Stage two (analytic): one routine per method taking the perturbation; fully
+      general CPHF (real/imaginary and basis-moving become perturbation properties);
+      analytic routines return electronic and nuclear parts separately (the analytic VG
+      APTs and LG APTs still add the nuclear term internally, `analytic_apts.py` ~97-105,
+      ~198-206); `vcd.py` inputs to follow.
+
+### Decisions for the consolidation
 
 - Finite difference first, analytic second. Rename everywhere (no wrapper names kept).
 - A perturbation description carries: parameter key (`F_mag`/`F_mom`), AO operator

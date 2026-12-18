@@ -47,8 +47,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Restored `@pytest.mark.skip` markers on the slow spin-orbital AAT cases in
   `test_013_AAT_parallel.py`.
+- Finite-difference AATs and VG APTs now come from one class,
+  `fin_diff_tensors.FiniteDifferenceTensor`, which takes the field paired with
+  the nuclear displacements (`perturbations.MAGNETIC_FIELD` or
+  `perturbations.VECTOR_POTENTIAL`). `fin_diff.compute_displaced_wavefunctions`
+  and `parallel.compute_parallel_tensor` replace the separate AAT and VG APT
+  drivers. Element routines return the electronic part; `compute_tensor` and
+  `compute_parallel_tensor` return the electronic and nuclear parts separately.
+  The biorthonormal (LU) routes now serve VG APTs as well.
+- `vcd.py` takes the AAT nuclear term from `perturbations.compute_AAT_nuclear_term`.
 
 ### Removed
+- `aats.py` (`AAT`) and `vg_apts_fd.py` (`VG_APT`), and `fin_diff.compute_AAT`,
+  `fin_diff.compute_VG_APT`, `parallel.compute_parallel_aats`,
+  `parallel.compute_parallel_vg_apt`, superseded by the consolidated code above.
 - Python 3.10 support. Python 3.10 reached end of life in October 2026, and
   conda-forge no longer builds Psi4 for it. The last Psi4 3.10 build accepts
   `einsums` 1.1.6, which it was not built against, so `import psi4` fails.

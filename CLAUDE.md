@@ -66,10 +66,10 @@ parameters = {
 | `ci_wfn.py` | `ci_wfn` | CID and CISD iterative solvers with DIIS |
 | `cc_wfn.py` | `cc_wfn` | Coupled cluster wavefunction object. `solve_CCSD_SO()` is a spin-orbital CCSD solver with DIIS, optionally solving the Lambda amplitudes; both the T and Lambda residuals are factored into intermediates (see CCSD notes below) |
 | `energy.py` | `energy()` | Unified entry point: builds `Hamiltonian`, runs SCF, dispatches to post-HF; returns `(E_list, T_list, C, basis)` where `T_list = [t0, t1, t2, l1, l2]` |
-| `fin_diff.py` | `finite_difference` | Numerical Hessian, APTs, AATs, and velocity-gauge APTs (`compute_VG_APT`) via central differences |
-| `aats.py` | `AAT` | Finite-difference atomic axial tensors; handles phase alignment between displaced wavefunctions |
-| `vg_apts_fd.py` | `VG_APT` | Finite-difference velocity-gauge atomic polar tensors for RHF, MP2, CID, CISD; mirrors `aats.py:AAT` (same phase-alignment machinery, momentum rather than magnetic perturbation) |
-| `parallel.py` | `compute_parallel_hessian()`, `compute_parallel_apt()`, `compute_parallel_aats()`, `compute_parallel_vg_apt()` | Parallelizes finite-difference property computations using `multiprocessing`; Hessian/APT use spawned worker processes returning scalars; AAT and VG APT run SCF serially then distribute tensor contractions |
+| `perturbations.py` | `FieldPerturbation`, `MAGNETIC_FIELD`, `VECTOR_POTENTIAL` | Describes the field paired with nuclear displacements: parameter key, overlap prefactor (1 for AATs, 2 for VG APTs), and the nuclear term (`compute_AAT_nuclear_term`, `compute_VG_APT_nuclear_term`) |
+| `fin_diff.py` | `finite_difference`, `DisplacedWavefunctions` | Numerical Hessian and APTs via central differences; `compute_displaced_wavefunctions(perturbation, h_R, h_F)` collects the phase-aligned displaced wavefunctions for AATs and VG APTs |
+| `fin_diff_tensors.py` | `FiniteDifferenceTensor` | Finite-difference AATs and VG APTs (RHF, MP2, CID, CISD, and the `_SO` methods) from one class taking a `FieldPerturbation`; determinant and biorthonormal (LU) routes in spatial and spin orbitals; `compute_tensor(route, normalization)` returns the electronic and nuclear parts separately |
+| `parallel.py` | `compute_parallel_hessian()`, `compute_parallel_apt()`, `compute_parallel_tensor()` | Parallelizes finite-difference property computations using `multiprocessing`; Hessian/APT use spawned worker processes returning scalars; `compute_parallel_tensor(parameters, perturbation, ...)` runs the displaced SCFs and then the element contractions in spawned pools, returning electronic and nuclear parts |
 | `analytic_base.py` | `AnalyticDerivative` | Base class for all analytic derivative objects: runs one RHF SCF on construction, provides `_setup_mo_basis()`, `_build_cphf_A()`, and `_solve_cphf()` (vectorized batched CPHF solve for all perturbation directions at once) |
 | `analytic_hessian.py` | `analytic_derivative(AnalyticDerivative)` | Analytic nuclear Hessian for RHF wavefunctions (two implementations: `compute_RHF_Hessian` and `compute_RHF_Hessian_opt`) |
 | `analytic_aats.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic axial tensors (magnetic field response) for RHF, MP2, CID, CISD |
@@ -251,7 +251,7 @@ specific to both the wavefunction and the property. `validate_parameters` does n
 reject unknown keys, so the flag works while staying absent from every parameter
 dict that has no use for it. Always read it with `.get`, never by direct indexing.
 
-Note that `aats.py` normalizes with `N = 1/sqrt(t0^2 + <t1|t1> + (1/4)<t2|t2>)`, a
+Note that `fin_diff_tensors.py` normalizes with `N = 1/sqrt(t0^2 + <t1|t1> + (1/4)<t2|t2>)`, a
 CI-style intermediate normalization. CCSD is not normalized that way -- its density
 is the non-Hermitian `(1 + Lambda) e^-T ... e^T` form -- so the FD AAT code will need
 a CC-specific branch rather than reusing that expression.
@@ -262,7 +262,7 @@ Velocity-gauge (VG) atomic polar tensors are available for RHF, MP2, CID, and CI
 independent routes, which agree to ~3e-7 on H2O/STO-3G (finite-difference truncation limit):
 
 - **Analytic:** `analytic_apts.compute_RHF_APTs_VG(orbitals)`, and `compute_{MP2,CID,CISD}_APTs_VG(normalization, orbitals, print_level)`
-- **Finite difference:** `vg_apts_fd.VG_APT`, driven by `fin_diff.compute_VG_APT(nuc_pert_strength, mom_pert_strength)`
+- **Finite difference:** `fin_diff_tensors.FiniteDifferenceTensor` with `perturbations.VECTOR_POTENTIAL`, driven by `fin_diff.compute_displaced_wavefunctions(VECTOR_POTENTIAL, nuc_pert_strength, field_pert_strength)`
 
 The momentum perturbation is applied in `hamiltonian.py` as `-1j * F_mom[alpha] * mints.ao_nabla()[alpha]`,
 selected by the `F_mom` parameter.
@@ -273,8 +273,8 @@ editing either:
 | | AAT | VG APT |
 |---|---|---|
 | Operator | angular momentum, `-0.5 * ao_angular_momentum()` | nabla, `-ao_nabla()` (no 1/2) |
-| Prefactor | `1/(4 * nuc * mag)` | `1/(2 * nuc * mom)` |
-| Nuclear term | none | adds `+Z[lambda] * delta_{alpha,beta}` |
+| Prefactor | `1/(4 * nuc * mag)` (overlap prefactor 1) | `1/(2 * nuc * mom)` (overlap prefactor 2, from `-2ie hbar/m` in the definition) |
+| Nuclear term | `1/4 eps_{alpha beta gamma} R_{lambda gamma} Z_lambda` (origin-dependent) | `Z_lambda delta_{alpha beta}` |
 | `dERI_dA` | pure orbital rotation | pure orbital rotation (no skeleton ERI for the field perturbation) |
 
 CPHF sign conventions are the same as for AATs (`sign=-1, ov_sign=+1, dep_sign=-1`).
@@ -294,6 +294,8 @@ Lambda coverage lives in `test_028_CCSD_Lambda_SO.py` (10 tests: residual driver
 The generated unfactored residuals are kept in that test file as
 `_generated_lambda_singles` / `_generated_lambda_doubles`. They are the oracle for the
 factored implementation and share no algebra with it, so they are not dead code. That last test exists because DIIS extrapolates to where the error vector vanishes regardless of the step it is given, so a wrong update still reaches the right answer with DIIS on and diverges without it.
+
+Finite-difference AAT coverage lives in `test_011_AAT.py` (including the LU routes, for the VG APT too), `test_012_AAT_SO.py`, and `test_013_AAT_parallel.py`; `test_029_perturbations.py` checks the nuclear terms by hand.
 
 VG APT coverage lives in `test_012_VG_APT_FD.py` (finite difference), `test_014_VG_APT_parallel.py` (parallel driver), and `test_024/025/026_{MP2,CID,CISD}_VG_APT.py` (analytic, 8 cases each: H2O2/STO-3G and H2O/6-31G*, canonical/non-canonical x frozen-core on/off).
 

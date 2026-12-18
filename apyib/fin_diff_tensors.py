@@ -1,81 +1,91 @@
-"""Contains the class and functions associated with computing the rotational strength for VCD calculations by finite difference at the Hartree-Fock, MP2, CID, and CISD levels of theory."""
+"""Contains the finite-difference atomic tensors built from nuclear displacements paired with a field (AATs, VG APTs)."""
 
-import psi4
-import numpy as np
-import math
-import itertools as it
-import time
 import gc
+import time
+import numpy as np
 import opt_einsum as oe
 from apyib.utils import compute_mo_overlap
 from apyib.utils import compute_so_overlap
 from apyib.utils import lu_factorization
 from apyib.hamiltonian import Hamiltonian
-from apyib.energy import energy
-from apyib.hf_wfn import hf_wfn
-from apyib.fin_diff import finite_difference
 
 
 
-class AAT(object):
+class FiniteDifferenceTensor(object):
+    """An atomic tensor computed by finite difference from nuclear displacements paired with a field.
+
+    Attributes
+    ----------
+    perturbation : FieldPerturbation
+        The field paired with the nuclear displacements; it fixes the overlap prefactor and the nuclear term.
+    finite_difference_factor : float
+        overlap_prefactor / (4 h_R h_F), multiplying the imaginary part of the four-point overlap sum.
+    geom : ndarray, shape (natom, 3)
+        Reference nuclear positions (bohr), for the nuclear term.
+    Z : ndarray, shape (natom,)
+        Nuclear charges, for the nuclear term.
+
+    Notes
+    -----
+    The electronic part of element (lambda alpha, beta) is overlap_prefactor times the imaginary part of
+    < dPsi/dR_lambda alpha | dPsi/dF_beta >, each derivative taken by central difference. The AAT (magnetic field) and
+    the VG APT (vector potential) differ only in the prefactor and the nuclear term.
     """
-    The atomic axial tensor object computed by finite difference.
-    """
-    def __init__(self, parameters, wfn, unperturbed_wfn, unperturbed_basis, unperturbed_T, nuc_pos_wfn, nuc_neg_wfn, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_wfn, mag_neg_wfn, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, nuc_pert_strength, mag_pert_strength):
-        """Store displaced-geometry wavefunctions for finite-difference AAT evaluation.
+    def __init__(self, parameters, perturbation, wfn, unperturbed_C, unperturbed_basis, unperturbed_T, displaced):
+        """Store the displaced wavefunctions and their MO overlaps.
 
         Parameters
         ----------
         parameters : dict
             Calculation parameters.
+        perturbation : FieldPerturbation
+            The field paired with the nuclear displacements (perturbations.MAGNETIC_FIELD or
+            perturbations.VECTOR_POTENTIAL).
         wfn : hf_wfn
             Reference (unperturbed) RHF wavefunction.
-        unperturbed_wfn : ndarray
+        unperturbed_C : ndarray
             MO coefficients at the reference geometry.
         unperturbed_basis : psi4.core.BasisSet
             Basis set at the reference geometry.
         unperturbed_T : list
             Amplitude list at the reference geometry.
-        nuc_pos_wfn, nuc_neg_wfn : list of ndarray
-            MO coefficients at +/− nuclear displacements.
-        nuc_pos_basis, nuc_neg_basis : list of psi4.core.BasisSet
-            Basis sets at +/− nuclear displacements.
-        nuc_pos_T, nuc_neg_T : list
-            Amplitude lists at +/− nuclear displacements.
-        mag_pos_wfn, mag_neg_wfn : list of ndarray
-            MO coefficients at +/− magnetic field perturbations.
-        mag_pos_basis, mag_neg_basis : list of psi4.core.BasisSet
-            Basis sets at +/− magnetic field perturbations.
-        mag_pos_T, mag_neg_T : list
-            Amplitude lists at +/− magnetic field perturbations.
-        nuc_pert_strength : float
-            Step size for nuclear coordinate displacements.
-        mag_pert_strength : float
-            Step size for magnetic field perturbations.
+        displaced : DisplacedWavefunctions
+            Wavefunctions at the +/- nuclear displacements and +/- field perturbations, from
+            fin_diff.finite_difference.compute_displaced_wavefunctions or the parallel driver.
         """
-        # Basis sets and wavefunctions from calculations with respect to nuclear displacements.
-        self.nuc_pos_wfn = nuc_pos_wfn
-        self.nuc_neg_wfn = nuc_neg_wfn
-        self.nuc_pos_T = nuc_pos_T
-        self.nuc_neg_T = nuc_neg_T
+        self.perturbation = perturbation
 
-        # Basis sets and wavefunctions from calculations with respect to magnetic field perturbations.
-        self.mag_pos_wfn = mag_pos_wfn
-        self.mag_neg_wfn = mag_neg_wfn
-        self.mag_pos_T = mag_pos_T
-        self.mag_neg_T = mag_neg_T
+        # Wavefunctions at the nuclear displacements.
+        self.nuc_pos_C = displaced.nuc_pos_C
+        self.nuc_neg_C = displaced.nuc_neg_C
+        self.nuc_pos_T = displaced.nuc_pos_T
+        self.nuc_neg_T = displaced.nuc_neg_T
+        nuc_pos_basis = displaced.nuc_pos_basis
+        nuc_neg_basis = displaced.nuc_neg_basis
 
-        # Components required for finite difference AATs.
-        self.nuc_pert_strength = nuc_pert_strength
-        self.mag_pert_strength = mag_pert_strength
+        # Wavefunctions at the field perturbations.
+        self.field_pos_C = displaced.field_pos_C
+        self.field_neg_C = displaced.field_neg_C
+        self.field_pos_T = displaced.field_pos_T
+        self.field_neg_T = displaced.field_neg_T
+        field_pos_basis = displaced.field_pos_basis
+        field_neg_basis = displaced.field_neg_basis
 
-        # Components required for unperturbed wavefunction.
-        self.unperturbed_wfn = unperturbed_wfn
+        # Step sizes.
+        self.nuc_pert_strength = displaced.nuc_pert_strength
+        self.field_pert_strength = displaced.field_pert_strength
+        self.finite_difference_factor = perturbation.overlap_prefactor / (4 * self.nuc_pert_strength * self.field_pert_strength)
+
+        # Unperturbed wavefunction.
+        self.unperturbed_C = unperturbed_C
         self.unperturbed_T = unperturbed_T
 
-        # Components required for permutations.
+        # Orbital spaces and the nuclei, for the nuclear term.
         H = Hamiltonian(parameters)
         natom = H.molecule.natom()
+        geom, _, _, Z, _ = H.molecule.to_arrays()
+        self.geom = geom
+        self.Z = Z
         self.nbf = wfn.nbf
         self.ndocc = wfn.ndocc
         self.nfzc = wfn.H.basis_set.n_frozen_core()
@@ -83,19 +93,19 @@ class AAT(object):
 
         # Compute MO overlaps. RHF needs them too, for the LU routes.
         # < psi | psi >
-        mo_overlap_uu = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, unperturbed_basis, self.unperturbed_wfn)
+        mo_overlap_uu = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_C, unperturbed_basis, self.unperturbed_C)
         if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
             so_overlap_uu = compute_so_overlap(self.nbf, mo_overlap_uu)
             self.overlap_uu = so_overlap_uu
         else:
             self.overlap_uu = mo_overlap_uu
 
-        # < psi | dpsi/dH >
+        # < psi | dpsi/dF >
         self.overlap_up = []
         self.overlap_un = []
         for beta in range(3):
-            mo_overlap_up = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_pos_basis[beta], self.mag_pos_wfn[beta])
-            mo_overlap_un = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_wfn, mag_neg_basis[beta], self.mag_neg_wfn[beta])
+            mo_overlap_up = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_C, field_pos_basis[beta], self.field_pos_C[beta])
+            mo_overlap_un = compute_mo_overlap(self.ndocc, self.nbf, unperturbed_basis, self.unperturbed_C, field_neg_basis[beta], self.field_neg_C[beta])
             if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
                 so_overlap_up = compute_so_overlap(self.nbf, mo_overlap_up)
                 so_overlap_un = compute_so_overlap(self.nbf, mo_overlap_un)
@@ -109,8 +119,8 @@ class AAT(object):
         self.overlap_pu = []
         self.overlap_nu = []
         for alpha in range(3*natom):
-            mo_overlap_pu = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
-            mo_overlap_nu = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_wfn[alpha], unperturbed_basis, self.unperturbed_wfn)
+            mo_overlap_pu = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_C[alpha], unperturbed_basis, self.unperturbed_C)
+            mo_overlap_nu = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_C[alpha], unperturbed_basis, self.unperturbed_C)
             if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
                 so_overlap_pu = compute_so_overlap(self.nbf, mo_overlap_pu)
                 so_overlap_nu = compute_so_overlap(self.nbf, mo_overlap_nu)
@@ -120,7 +130,7 @@ class AAT(object):
                 self.overlap_pu.append(mo_overlap_pu)
                 self.overlap_nu.append(mo_overlap_nu)
 
-        # < dpsi/dR | dpsi/dH >
+        # < dpsi/dR | dpsi/dF >
         alpha = 3 * natom
         beta = 3
         self.overlap_pp = [[[] for _ in range(beta)] for _ in range(alpha)]
@@ -129,10 +139,10 @@ class AAT(object):
         self.overlap_nn = [[[] for _ in range(beta)] for _ in range(alpha)] 
         for alpha in range(3*natom):
             for beta in range(3):
-                mo_overlap_pp = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_wfn[alpha], mag_pos_basis[beta], self.mag_pos_wfn[beta])
-                mo_overlap_pn = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_wfn[alpha], mag_neg_basis[beta], self.mag_neg_wfn[beta])
-                mo_overlap_np = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_wfn[alpha], mag_pos_basis[beta], self.mag_pos_wfn[beta])
-                mo_overlap_nn = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_wfn[alpha], mag_neg_basis[beta], self.mag_neg_wfn[beta])
+                mo_overlap_pp = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_C[alpha], field_pos_basis[beta], self.field_pos_C[beta])
+                mo_overlap_pn = compute_mo_overlap(self.ndocc, self.nbf, nuc_pos_basis[alpha], self.nuc_pos_C[alpha], field_neg_basis[beta], self.field_neg_C[beta])
+                mo_overlap_np = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_C[alpha], field_pos_basis[beta], self.field_pos_C[beta])
+                mo_overlap_nn = compute_mo_overlap(self.ndocc, self.nbf, nuc_neg_basis[alpha], self.nuc_neg_C[alpha], field_neg_basis[beta], self.field_neg_C[beta])
                 if parameters['method'] == 'MP2_SO' or parameters['method'] == 'CID_SO' or parameters['method'] == 'CISD_SO':
                     self.overlap_pp[alpha][beta] = compute_so_overlap(self.nbf, mo_overlap_pp)
                     self.overlap_pn[alpha][beta] = compute_so_overlap(self.nbf, mo_overlap_pn)
@@ -176,22 +186,22 @@ class AAT(object):
             N = 1 / np.sqrt(self.unperturbed_T[0]**2 + oe.contract('ia,ia->', np.conjugate(self.unperturbed_T[1]), self.unperturbed_T[1]) + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.unperturbed_T[2]), self.unperturbed_T[2]))
             N_np = 1 / np.sqrt(self.nuc_pos_T[alpha][0]**2 + oe.contract('ia,ia->', np.conjugate(self.nuc_pos_T[alpha][1]), self.nuc_pos_T[alpha][1]) + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.nuc_pos_T[alpha][2]), self.nuc_pos_T[alpha][2]))
             N_nn = 1 / np.sqrt(self.nuc_neg_T[alpha][0]**2 + oe.contract('ia,ia->', np.conjugate(self.nuc_neg_T[alpha][1]), self.nuc_neg_T[alpha][1]) + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.nuc_neg_T[alpha][2]), self.nuc_neg_T[alpha][2]))
-            N_mp = 1 / np.sqrt(self.mag_pos_T[beta][0]**2 + oe.contract('ia,ia->', np.conjugate(self.mag_pos_T[beta][1]), self.mag_pos_T[beta][1]) + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.mag_pos_T[beta][2]), self.mag_pos_T[beta][2]))
-            N_mn = 1 / np.sqrt(self.mag_neg_T[beta][0]**2 + oe.contract('ia,ia->', np.conjugate(self.mag_neg_T[beta][1]), self.mag_neg_T[beta][1]) + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.mag_neg_T[beta][2]), self.mag_neg_T[beta][2]))
+            N_mp = 1 / np.sqrt(self.field_pos_T[beta][0]**2 + oe.contract('ia,ia->', np.conjugate(self.field_pos_T[beta][1]), self.field_pos_T[beta][1]) + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.field_pos_T[beta][2]), self.field_pos_T[beta][2]))
+            N_mn = 1 / np.sqrt(self.field_neg_T[beta][0]**2 + oe.contract('ia,ia->', np.conjugate(self.field_neg_T[beta][1]), self.field_neg_T[beta][1]) + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.field_neg_T[beta][2]), self.field_neg_T[beta][2]))
 
         elif normalization == 'full' and self.parameters['method'] != 'CISD_SO':
             N = 1 / np.sqrt(self.unperturbed_T[0]**2 + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.unperturbed_T[2]), self.unperturbed_T[2]))
             N_np = 1 / np.sqrt(self.nuc_pos_T[alpha][0]**2 + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.nuc_pos_T[alpha][2]), self.nuc_pos_T[alpha][2]))
             N_nn = 1 / np.sqrt(self.nuc_neg_T[alpha][0]**2 + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.nuc_neg_T[alpha][2]), self.nuc_neg_T[alpha][2]))
-            N_mp = 1 / np.sqrt(self.mag_pos_T[beta][0]**2 + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.mag_pos_T[beta][2]), self.mag_pos_T[beta][2]))
-            N_mn = 1 / np.sqrt(self.mag_neg_T[beta][0]**2 + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.mag_neg_T[beta][2]), self.mag_neg_T[beta][2]))
+            N_mp = 1 / np.sqrt(self.field_pos_T[beta][0]**2 + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.field_pos_T[beta][2]), self.field_pos_T[beta][2]))
+            N_mn = 1 / np.sqrt(self.field_neg_T[beta][0]**2 + 0.25 * oe.contract('ijab,ijab->', np.conjugate(self.field_neg_T[beta][2]), self.field_neg_T[beta][2]))
 
         return N, N_np, N_nn, N_mp, N_mn
 
 
 
     def compute_SO_I_00(self, alpha, beta, normalization):
-        """Return the HF (reference/reference) AAT contribution in the SO basis."""
+        """Return the HF (reference/reference) contribution in the SO basis."""
         # Compute the Hartree-Fock determinant in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -206,15 +216,15 @@ class AAT(object):
         det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [], [])
         det_S_nn = self.compute_SO_det(self.overlap_nn[alpha][beta], [], [])
 
-        # Compute the HF AATs.
+        # Compute the HF term.
         I = det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
     def compute_SO_I_0D(self, alpha, beta, normalization):
-        """Return the reference/doubles AAT contribution in the SO basis."""
+        """Return the reference/doubles contribution in the SO basis."""
         # Compute the reference/doubles determinants in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -229,27 +239,27 @@ class AAT(object):
                         det_S_pu = self.compute_SO_det(self.overlap_pu[alpha], [], [i,a,j,b])
                         det_S_nu = self.compute_SO_det(self.overlap_nu[alpha], [], [i,a,j,b])
 
-                        # < d0/dR | dijab/dH >
+                        # < d0/dR | dijab/dF >
                         det_S_pp = self.compute_SO_det(self.overlap_pp[alpha][beta], [], [i,a,j,b])
                         det_S_pn = self.compute_SO_det(self.overlap_pn[alpha][beta], [], [i,a,j,b])
                         det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [], [i,a,j,b])
                         det_S_nn = self.compute_SO_det(self.overlap_nn[alpha][beta], [], [i,a,j,b])
 
-                        # dt_ijab / dH
-                        t2_dH = self.mag_pos_T[beta][2][i][j][a-nocc][b-nocc] - self.mag_neg_T[beta][2][i][j][a-nocc][b-nocc]
+                        # dt_ijab / dF
+                        t2_dF = self.field_pos_T[beta][2][i][j][a-nocc][b-nocc] - self.field_neg_T[beta][2][i][j][a-nocc][b-nocc]
 
                         # t_ijab
                         t2 = self.unperturbed_T[2][i][j][a-nocc][b-nocc]
 
-                        I += 0.25 * t2_dH * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
+                        I += 0.25 * t2_dF * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
                         I += 0.25 * t2 * (det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn)
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
     def compute_SO_I_D0(self, alpha, beta, normalization):
-        """Return the doubles/reference AAT contribution in the SO basis."""
+        """Return the doubles/reference contribution in the SO basis."""
         # Compute the doubles/reference determinants in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -260,11 +270,11 @@ class AAT(object):
             for a in range(nocc, nbf):
                 for j in range(0, nocc):
                     for b in range(nocc, nbf):
-                        # < ijab | d0/dH >
+                        # < ijab | d0/dF >
                         det_S_up = self.compute_SO_det(self.overlap_up[beta], [i,a,j,b], [])
                         det_S_un = self.compute_SO_det(self.overlap_un[beta], [i,a,j,b], [])
 
-                        # < dijab/dR | d0/dH >
+                        # < dijab/dR | d0/dF >
                         det_S_pp = self.compute_SO_det(self.overlap_pp[alpha][beta], [i,a,j,b], [])
                         det_S_pn = self.compute_SO_det(self.overlap_pn[alpha][beta], [i,a,j,b], [])
                         det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [i,a,j,b], [])
@@ -279,12 +289,12 @@ class AAT(object):
                         I += 0.25 * t2_dR * (det_S_up * N * N_mp - det_S_un * N * N_mn)
                         I += 0.25 * t2_conj * (det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn)
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag    
+        return self.finite_difference_factor * I.imag    
 
 
 
     def compute_SO_I_DD(self, alpha, beta, normalization):
-        """Return the doubles/doubles AAT contribution in the SO basis."""
+        """Return the doubles/doubles contribution in the SO basis."""
         # Compute the doubles/doubles determinants in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -306,11 +316,11 @@ class AAT(object):
                                         det_S_pu = self.compute_SO_det(self.overlap_pu[alpha], [i,a,j,b], [k,c,l,d])
                                         det_S_nu = self.compute_SO_det(self.overlap_nu[alpha], [i,a,j,b], [k,c,l,d])
 
-                                        # < ijab | dklcd/dH >
+                                        # < ijab | dklcd/dF >
                                         det_S_up = self.compute_SO_det(self.overlap_up[beta], [i,a,j,b], [k,c,l,d])
                                         det_S_un = self.compute_SO_det(self.overlap_un[beta], [i,a,j,b], [k,c,l,d])
 
-                                        # < dijab/dR | dklcd/dH >
+                                        # < dijab/dR | dklcd/dF >
                                         det_S_pp = self.compute_SO_det(self.overlap_pp[alpha][beta], [i,a,j,b], [k,c,l,d])
                                         det_S_pn = self.compute_SO_det(self.overlap_pn[alpha][beta], [i,a,j,b], [k,c,l,d])
                                         det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [i,a,j,b], [k,c,l,d])
@@ -319,8 +329,8 @@ class AAT(object):
                                         # dt_ijab / dR
                                         t2_dR = np.conjugate(self.nuc_pos_T[alpha][2][i][j][a-nocc][b-nocc] - self.nuc_neg_T[alpha][2][i][j][a-nocc][b-nocc])
 
-                                        # dt_klcd / dH
-                                        t2_dH = self.mag_pos_T[beta][2][k][l][c-nocc][d-nocc] - self.mag_neg_T[beta][2][k][l][c-nocc][d-nocc]
+                                        # dt_klcd / dF
+                                        t2_dF = self.field_pos_T[beta][2][k][l][c-nocc][d-nocc] - self.field_neg_T[beta][2][k][l][c-nocc][d-nocc]
 
                                         # t_ijab
                                         t2_conj = np.conjugate(self.unperturbed_T[2][i][j][a-nocc][b-nocc])
@@ -328,17 +338,17 @@ class AAT(object):
                                         # t_klcd
                                         t2 = self.unperturbed_T[2][k][l][c-nocc][d-nocc]
 
-                                        I += 0.25**2 * t2_dR * t2_dH * (det_S_uu * N * N)
+                                        I += 0.25**2 * t2_dR * t2_dF * (det_S_uu * N * N)
                                         I += 0.25**2 * t2_dR * t2 * (det_S_up * N * N_mp - det_S_un * N * N_mn)
-                                        I += 0.25**2 * t2_conj * t2_dH * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
+                                        I += 0.25**2 * t2_conj * t2_dF * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
                                         I += 0.25**2 * t2_conj * t2 * (det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn)
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
     def compute_SO_I_0S(self, alpha, beta, normalization):
-        """Return the reference/singles AAT contribution in the SO basis."""
+        """Return the reference/singles contribution in the SO basis."""
         # Compute the reference/singles determinants in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -351,27 +361,27 @@ class AAT(object):
                 det_S_pu = self.compute_SO_det(self.overlap_pu[alpha], [], [i,a])
                 det_S_nu = self.compute_SO_det(self.overlap_nu[alpha], [], [i,a])
 
-                # < d0/dR | dia/dH >
+                # < d0/dR | dia/dF >
                 det_S_pp = self.compute_SO_det(self.overlap_pp[alpha][beta], [], [i,a])
                 det_S_pn = self.compute_SO_det(self.overlap_pn[alpha][beta], [], [i,a])
                 det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [], [i,a])
                 det_S_nn = self.compute_SO_det(self.overlap_nn[alpha][beta], [], [i,a])
 
-                # dt_ia / dH
-                t1_dH = self.mag_pos_T[beta][1][i][a-nocc] - self.mag_neg_T[beta][1][i][a-nocc]
+                # dt_ia / dF
+                t1_dF = self.field_pos_T[beta][1][i][a-nocc] - self.field_neg_T[beta][1][i][a-nocc]
 
                 # t_ia
                 t1 = self.unperturbed_T[1][i][a-nocc]
 
-                I += t1_dH * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
+                I += t1_dF * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
                 I += t1 * (det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn)
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
     def compute_SO_I_S0(self, alpha, beta, normalization):
-        """Return the singles/reference AAT contribution in the SO basis."""
+        """Return the singles/reference contribution in the SO basis."""
         # Compute the singles/reference determinants in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -380,11 +390,11 @@ class AAT(object):
         I = 0 
         for i in range(0, nocc):
             for a in range(nocc, nbf):
-                # < ia | d0/dH >
+                # < ia | d0/dF >
                 det_S_up = self.compute_SO_det(self.overlap_up[beta], [i,a], []) 
                 det_S_un = self.compute_SO_det(self.overlap_un[beta], [i,a], []) 
 
-                # < dia/dR | d0/dH >
+                # < dia/dR | d0/dF >
                 det_S_pp = self.compute_SO_det(self.overlap_pp[alpha][beta], [i,a], [])
                 det_S_pn = self.compute_SO_det(self.overlap_pn[alpha][beta], [i,a], [])
                 det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [i,a], [])
@@ -399,12 +409,12 @@ class AAT(object):
                 I += t1_dR * (det_S_up * N * N_mp - det_S_un * N * N_mn)
                 I += t1_conj * (det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn)
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
     def compute_SO_I_SS(self, alpha, beta, normalization):
-        """Return the singles/singles AAT contribution in the SO basis."""
+        """Return the singles/singles contribution in the SO basis."""
         # Compute the singles/singles determinants in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -422,11 +432,11 @@ class AAT(object):
                         det_S_pu = self.compute_SO_det(self.overlap_pu[alpha], [i,a], [k,c])
                         det_S_nu = self.compute_SO_det(self.overlap_nu[alpha], [i,a], [k,c])
 
-                        # < ia | dkc/dH >
+                        # < ia | dkc/dF >
                         det_S_up = self.compute_SO_det(self.overlap_up[beta], [i,a], [k,c])
                         det_S_un = self.compute_SO_det(self.overlap_un[beta], [i,a], [k,c])
 
-                        # < dia/dR | dkc/dH >
+                        # < dia/dR | dkc/dF >
                         det_S_pp = self.compute_SO_det(self.overlap_pp[alpha][beta], [i,a], [k,c])
                         det_S_pn = self.compute_SO_det(self.overlap_pn[alpha][beta], [i,a], [k,c])
                         det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [i,a], [k,c])
@@ -435,8 +445,8 @@ class AAT(object):
                         # dt_ia / dR
                         t1_dR = np.conjugate(self.nuc_pos_T[alpha][1][i][a-nocc] - self.nuc_neg_T[alpha][1][i][a-nocc])
 
-                        # dt_kc / dH
-                        t1_dH = self.mag_pos_T[beta][1][k][c-nocc] - self.mag_neg_T[beta][1][k][c-nocc]
+                        # dt_kc / dF
+                        t1_dF = self.field_pos_T[beta][1][k][c-nocc] - self.field_neg_T[beta][1][k][c-nocc]
 
                         # t_ia
                         t1_conj = np.conjugate(self.unperturbed_T[1][i][a-nocc])
@@ -444,17 +454,17 @@ class AAT(object):
                         # t_kc
                         t1 = self.unperturbed_T[1][k][c-nocc]
 
-                        I += t1_dR * t1_dH * (det_S_uu * N * N)
+                        I += t1_dR * t1_dF * (det_S_uu * N * N)
                         I += t1_dR * t1 * (det_S_up * N * N_mp - det_S_un * N * N_mn)
-                        I += t1_conj * t1_dH * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
+                        I += t1_conj * t1_dF * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
                         I += t1_conj * t1 * (det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn)
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
     def compute_SO_I_SD(self, alpha, beta, normalization):
-        """Return the singles/doubles AAT contribution in the SO basis."""
+        """Return the singles/doubles contribution in the SO basis."""
         # Compute the singles/doubles determinants in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -474,11 +484,11 @@ class AAT(object):
                                 det_S_pu = self.compute_SO_det(self.overlap_pu[alpha], [i,a], [k,c,l,d])
                                 det_S_nu = self.compute_SO_det(self.overlap_nu[alpha], [i,a], [k,c,l,d])
 
-                                # < ia | dklcd/dH >
+                                # < ia | dklcd/dF >
                                 det_S_up = self.compute_SO_det(self.overlap_up[beta], [i,a], [k,c,l,d])
                                 det_S_un = self.compute_SO_det(self.overlap_un[beta], [i,a], [k,c,l,d])
 
-                                # < dia/dR | dklcd/dH >
+                                # < dia/dR | dklcd/dF >
                                 det_S_pp = self.compute_SO_det(self.overlap_pp[alpha][beta], [i,a], [k,c,l,d])
                                 det_S_pn = self.compute_SO_det(self.overlap_pn[alpha][beta], [i,a], [k,c,l,d])
                                 det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [i,a], [k,c,l,d])
@@ -487,8 +497,8 @@ class AAT(object):
                                 # dt_ia / dR
                                 t1_dR = np.conjugate(self.nuc_pos_T[alpha][1][i][a-nocc] - self.nuc_neg_T[alpha][1][i][a-nocc])
 
-                                # dt_klcd / dH
-                                t2_dH = self.mag_pos_T[beta][2][k][l][c-nocc][d-nocc] - self.mag_neg_T[beta][2][k][l][c-nocc][d-nocc]
+                                # dt_klcd / dF
+                                t2_dF = self.field_pos_T[beta][2][k][l][c-nocc][d-nocc] - self.field_neg_T[beta][2][k][l][c-nocc][d-nocc]
 
                                 # t_ia
                                 t1_conj = np.conjugate(self.unperturbed_T[1][i][a-nocc])
@@ -496,18 +506,18 @@ class AAT(object):
                                 # t_klcd
                                 t2 = self.unperturbed_T[2][k][l][c-nocc][d-nocc]
 
-                                I += 0.25 * t1_dR * t2_dH * (det_S_uu * N * N)
+                                I += 0.25 * t1_dR * t2_dF * (det_S_uu * N * N)
                                 I += 0.25 * t1_dR * t2 * (det_S_up * N * N_mp - det_S_un * N * N_mn)
-                                I += 0.25 * t1_conj * t2_dH * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
+                                I += 0.25 * t1_conj * t2_dF * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
                                 I += 0.25 * t1_conj * t2 * (det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn)
 
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
     def compute_SO_I_DS(self, alpha, beta, normalization):
-        """Return the doubles/singles AAT contribution in the SO basis."""
+        """Return the doubles/singles contribution in the SO basis."""
         # Compute the doubles/singles determinants in the spin-orbital basis.
         N, N_np, N_nn, N_mp, N_mn = self.compute_normalization(alpha, beta, normalization)
 
@@ -527,11 +537,11 @@ class AAT(object):
                                 det_S_pu = self.compute_SO_det(self.overlap_pu[alpha], [i,a,j,b], [k,c])
                                 det_S_nu = self.compute_SO_det(self.overlap_nu[alpha], [i,a,j,b], [k,c])
 
-                                # < ijab | dkc/dH >
+                                # < ijab | dkc/dF >
                                 det_S_up = self.compute_SO_det(self.overlap_up[beta], [i,a,j,b], [k,c])
                                 det_S_un = self.compute_SO_det(self.overlap_un[beta], [i,a,j,b], [k,c])
 
-                                # < dijab/dR | dkc/dH >
+                                # < dijab/dR | dkc/dF >
                                 det_S_pp = self.compute_SO_det(self.overlap_pp[alpha][beta], [i,a,j,b], [k,c])
                                 det_S_pn = self.compute_SO_det(self.overlap_pn[alpha][beta], [i,a,j,b], [k,c])
                                 det_S_np = self.compute_SO_det(self.overlap_np[alpha][beta], [i,a,j,b], [k,c])
@@ -540,8 +550,8 @@ class AAT(object):
                                 # dt_ijab / dR
                                 t2_dR = np.conjugate(self.nuc_pos_T[alpha][2][i][j][a-nocc][b-nocc] - self.nuc_neg_T[alpha][2][i][j][a-nocc][b-nocc])
 
-                                # dt_kc / dH
-                                t1_dH = self.mag_pos_T[beta][1][k][c-nocc] - self.mag_neg_T[beta][1][k][c-nocc]
+                                # dt_kc / dF
+                                t1_dF = self.field_pos_T[beta][1][k][c-nocc] - self.field_neg_T[beta][1][k][c-nocc]
 
                                 # t_ijab
                                 t2_conj = np.conjugate(self.unperturbed_T[2][i][j][a-nocc][b-nocc])
@@ -549,17 +559,17 @@ class AAT(object):
                                 # t_kc
                                 t1 = self.unperturbed_T[1][k][c-nocc]
 
-                                I += 0.25 * t2_dR * t1_dH * (det_S_uu * N * N)
+                                I += 0.25 * t2_dR * t1_dF * (det_S_uu * N * N)
                                 I += 0.25 * t2_dR * t1 * (det_S_up * N * N_mp - det_S_un * N * N_mn)
-                                I += 0.25 * t2_conj * t1_dH * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
+                                I += 0.25 * t2_conj * t1_dF * (det_S_pu * N_np * N - det_S_nu * N_nn * N)
                                 I += 0.25 * t2_conj * t1 * (det_S_pp * N_np * N_mp - det_S_pn * N_np * N_mn - det_S_np * N_nn * N_mp + det_S_nn * N_nn * N_mn)
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
-    def compute_SO_aats(self, alpha, beta, normalization='full'):
-        """Compute one AAT element (alpha, beta) in the spin-orbital basis.
+    def compute_SO_element(self, alpha, beta, normalization='full'):
+        """Compute the electronic part of one tensor element (alpha, beta) in the spin-orbital basis.
 
         Sums all determinant contributions (HF, singles, doubles) appropriate
         for the method specified in ``parameters['method']``.
@@ -569,17 +579,17 @@ class AAT(object):
         alpha : int
             Nuclear displacement index (0 to 3*natom - 1).
         beta : int
-            Magnetic field direction index (0, 1, or 2).
+            Field direction index (0, 1, or 2).
         normalization : {'full', 'intermediate'}, optional
             Wavefunction normalization convention (default ``'full'``).
 
         Returns
         -------
         float
-            The imaginary part of the central-difference AAT element.
+            overlap_prefactor / (4 h_R h_F) times the imaginary part of the central-difference overlap sum.
         """
         t0 = time.time()
-        # Compute the HF term of the AATs.
+        # Compute the HF term.
         I_00 = self.compute_SO_I_00(alpha, beta, normalization)
 
         # Add doubles contribution (for MP2, CID, and CISD).
@@ -609,7 +619,7 @@ class AAT(object):
         I = I_00 + I_0D + I_D0 + I_DD + I_0S + I_S0 + I_SS + I_SD + I_DS
 
         t1 =time.time()
-        print(f"AAT element computed in {t1-t0} seconds.")
+        print(f"{self.perturbation.name} element computed in {t1-t0} seconds.")
 
         return I
 
@@ -694,7 +704,7 @@ class AAT(object):
 
 
 
-    def compute_spatial_aats(self, alpha, beta, normalization='full'):
+    def compute_spatial_element(self, alpha, beta, normalization='full'):
         """
         Compute the atomic axial tensors from the spatial orbital basis.
         """
@@ -702,7 +712,7 @@ class AAT(object):
         # Setting up normalization factors.
         N, N_np, N_nn, N_mp, N_mn = self.compute_spatial_normalization(alpha, beta, normalization)
 
-        # Compute the HF AAT.
+        # Compute the HF term.
         S_pp = np.linalg.det(self.overlap_pp[alpha][beta][0:self.ndocc,0:self.ndocc])**2
         S_pn = np.linalg.det(self.overlap_pn[alpha][beta][0:self.ndocc,0:self.ndocc])**2
         S_np = np.linalg.det(self.overlap_np[alpha][beta][0:self.ndocc,0:self.ndocc])**2
@@ -723,8 +733,8 @@ class AAT(object):
                 # t_ia
                 t1 = self.unperturbed_T[1]
 
-                # dt_ia / dH
-                t1_dH = self.mag_pos_T[beta][1] - self.mag_neg_T[beta][1]
+                # dt_ia / dF
+                t1_dF = self.field_pos_T[beta][1] - self.field_neg_T[beta][1]
 
                 # t_ia*
                 t1_conj = np.conjugate(t1)
@@ -735,8 +745,8 @@ class AAT(object):
             # t_ijab
             t2 = self.unperturbed_T[2]
 
-            # dt_ijab / dH
-            t2_dH = self.mag_pos_T[beta][2] - self.mag_neg_T[beta][2]
+            # dt_ijab / dF
+            t2_dF = self.field_pos_T[beta][2] - self.field_neg_T[beta][2]
 
             # t_ijab*
             t2_conj = np.conjugate(t2)
@@ -748,27 +758,27 @@ class AAT(object):
             S_uu, ia_S_uu, S_kc_uu, iajb_S_uu, S_kcld_uu, ia_S_kc_uu, iajb_S_kc_uu, ia_S_kcld_uu, iajb_S_kcld_uu = self.compute_all_dets(self.overlap_uu)
 
             if self.parameters['method'] == 'CISD':
-                # dt_ia/dR dt_kc/dH < ia | kc >
-                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_dR, t1_dH, ia_S_kc_uu) * S_uu * N * N
-                I_SS += 2 * oe.contract('ia,ia->', t1_dR, ia_S_uu) * oe.contract('kc,kc->', t1_dH, S_kc_uu) * N * N
+                # dt_ia/dR dt_kc/dF < ia | kc >
+                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_dR, t1_dF, ia_S_kc_uu) * S_uu * N * N
+                I_SS += 2 * oe.contract('ia,ia->', t1_dR, ia_S_uu) * oe.contract('kc,kc->', t1_dF, S_kc_uu) * N * N
 
-                # dt_ijab/dR dt_kc/dH < ijab | kc >
-                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1_dH, iajb_S_kc_uu) * S_uu * N * N
-                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_uu) * oe.contract('kc,kc->', t1_dH, S_kc_uu) * N * N
-                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1_dH, ia_S_kc_uu, ia_S_uu) * N * N
+                # dt_ijab/dR dt_kc/dF < ijab | kc >
+                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1_dF, iajb_S_kc_uu) * S_uu * N * N
+                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_uu) * oe.contract('kc,kc->', t1_dF, S_kc_uu) * N * N
+                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1_dF, ia_S_kc_uu, ia_S_uu) * N * N
 
-                # dt_ia/dR dt_klcd/dH < ia | klcd >
-                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_uu) * S_uu * N * N
-                I_SD += 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_uu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_uu) * N * N
-                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2_dH, ia_S_kc_uu, S_kc_uu) * N * N
+                # dt_ia/dR dt_klcd/dF < ia | klcd >
+                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_kcld_uu) * S_uu * N * N
+                I_SD += 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_uu) * oe.contract('klcd,kcld->', t2_dF - np.swapaxes(t2_dF, 2, 3), S_kcld_uu) * N * N
+                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2_dF, ia_S_kc_uu, S_kc_uu) * N * N
 
-            # dt_ijab/dR dt_klcd/dH < ijab | klcd >
-            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_uu) * S_uu * N * N
-            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_uu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_uu) * N * N
-            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2_dH, iajb_S_kc_uu, S_kc_uu) * N * N
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_uu, ia_S_uu) * N * N
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_dR, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_uu, ia_S_kcld_uu) * N * N
-            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_dR, t2_dH, ia_S_kc_uu, ia_S_kc_uu) * N * N
+            # dt_ijab/dR dt_klcd/dF < ijab | klcd >
+            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2_dF - np.swapaxes(t2_dF, 2, 3), iajb_S_kcld_uu) * S_uu * N * N
+            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_uu) * oe.contract('klcd,kcld->', t2_dF - np.swapaxes(t2_dF, 2, 3), S_kcld_uu) * N * N
+            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2_dF, iajb_S_kc_uu, S_kc_uu) * N * N
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_dR, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_kcld_uu, ia_S_uu) * N * N
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_dR, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_uu, ia_S_kcld_uu) * N * N
+            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_dR, t2_dF, ia_S_kc_uu, ia_S_kc_uu) * N * N
             del S_uu; del ia_S_uu; del S_kc_uu; del iajb_S_uu; del S_kcld_uu; del ia_S_kc_uu; del iajb_S_kc_uu; del ia_S_kcld_uu; del iajb_S_kcld_uu
             gc.collect()
 
@@ -776,28 +786,28 @@ class AAT(object):
             S_up, ia_S_up, S_kc_up, iajb_S_up, S_kcld_up, ia_S_kc_up, iajb_S_kc_up, ia_S_kcld_up, iajb_S_kcld_up = self.compute_all_dets(self.overlap_up[beta])
 
             if self.parameters['method'] == 'CISD':
-                # dt_ia/dR < ia | d0/dH >
+                # dt_ia/dR < ia | d0/dF >
                 I_S0 += 2 * oe.contract('ia,ia->', t1_dR, ia_S_up) * S_up * N * N_mp
 
-                # dt_ia/dR t_kc < ia | dkc/dH >
+                # dt_ia/dR t_kc < ia | dkc/dF >
                 I_SS += 2 * oe.contract('ia,kc,iakc->', t1_dR, t1, ia_S_kc_up) * S_up * N * N_mp
                 I_SS += 2 * oe.contract('ia,ia->', t1_dR, ia_S_up) * oe.contract('kc,kc->', t1, S_kc_up) * N * N_mp
 
-                # dt_ijab/dR t_kc < ijab | dkc/dH >
+                # dt_ijab/dR t_kc < ijab | dkc/dF >
                 I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1, iajb_S_kc_up) * S_up * N * N_mp
                 I_DS += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * oe.contract('kc,kc->', t1, S_kc_up) * N * N_mp
                 I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1, ia_S_kc_up, ia_S_up) * N * N_mp
 
-                # dt_ia/dR t_klcd < ia | dklcd/dH >
+                # dt_ia/dR t_klcd < ia | dklcd/dF >
                 I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_up) * S_up * N * N_mp
                 I_SD += 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_up) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_up) * N * N_mp
                 I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2, ia_S_kc_up, S_kc_up) * N * N_mp
 
-            # dt_ijab/dR < ijab | d0/dH >
+            # dt_ijab/dR < ijab | d0/dF >
             I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * S_up * N * N_mp
             I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_dR, ia_S_up), ia_S_up) * N * N_mp
 
-            # dt_ijab/dR t_klcd < ijab | dklcd/dH >
+            # dt_ijab/dR t_klcd < ijab | dklcd/dF >
             I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_up) * S_up * N * N_mp
             I_DD += 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_up) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_up) * N * N_mp
             I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2, iajb_S_kc_up, S_kc_up) * N * N_mp
@@ -811,28 +821,28 @@ class AAT(object):
             S_un, ia_S_un, S_kc_un, iajb_S_un, S_kcld_un, ia_S_kc_un, iajb_S_kc_un, ia_S_kcld_un, iajb_S_kcld_un = self.compute_all_dets(self.overlap_un[beta])
 
             if self.parameters['method'] == 'CISD':
-                # dt_ia/dR < ia | d0/dH >
+                # dt_ia/dR < ia | d0/dF >
                 I_S0 -= 2 * oe.contract('ia,ia->', t1_dR, ia_S_un) * S_un * N * N_mn
 
-                # dt_ia/dR t_kc < ia | dkc/dH >
+                # dt_ia/dR t_kc < ia | dkc/dF >
                 I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_dR, t1, ia_S_kc_un) * S_un * N * N_mn
                 I_SS -= 2 * oe.contract('ia,ia->', t1_dR, ia_S_un) * oe.contract('kc,kc->', t1, S_kc_un) * N * N_mn
 
-                # dt_ijab/dR t_kc < ijab | dkc/dH >
+                # dt_ijab/dR t_kc < ijab | dkc/dF >
                 I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_dR - np.swapaxes(t2_dR, 2, 3), t1, iajb_S_kc_un) * S_un * N * N_mn
                 I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * oe.contract('kc,kc->', t1, S_kc_un) * N * N_mn
                 I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_dR, t1, ia_S_kc_un, ia_S_un) * N * N_mn
 
-                # dt_ia/dR t_klcd < ia | dklcd/dH >
+                # dt_ia/dR t_klcd < ia | dklcd/dF >
                 I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_dR, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_un) * S_un * N * N_mn
                 I_SD -= 0.5 * oe.contract('ia,ia->', t1_dR, ia_S_un) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_un) * N * N_mn
                 I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_dR, t2, ia_S_kc_un, S_kc_un) * N * N_mn
 
-            # dt_ijab/dR < ijab | d0/dH >
+            # dt_ijab/dR < ijab | d0/dF >
             I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * S_un * N * N_mn
             I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_dR, ia_S_un), ia_S_un) * N * N_mn
 
-            # dt_ijab/dR t_klcd < ijab | dklcd/dH >
+            # dt_ijab/dR t_klcd < ijab | dklcd/dF >
             I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_un) * S_un * N * N_mn
             I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_dR - np.swapaxes(t2_dR, 2, 3), iajb_S_un) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_un) * N * N_mn
             I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_dR - np.swapaxes(t2_dR, 2, 3), t2, iajb_S_kc_un, S_kc_un) * N * N_mn
@@ -846,34 +856,34 @@ class AAT(object):
             S_pu, ia_S_pu, S_kc_pu, iajb_S_pu, S_kcld_pu, ia_S_kc_pu, iajb_S_kc_pu, ia_S_kcld_pu, iajb_S_kcld_pu = self.compute_all_dets(self.overlap_pu[alpha])
 
             if self.parameters['method'] == 'CISD':
-                # dt_kc/dH < d0/dR | kc >
-                I_0S += 2 * oe.contract('kc,kc->', t1_dH, S_kc_pu) * S_pu * N_np * N
+                # dt_kc/dF < d0/dR | kc >
+                I_0S += 2 * oe.contract('kc,kc->', t1_dF, S_kc_pu) * S_pu * N_np * N
 
-                # t_ia dt_kc/dH < dia/dR | kc >
-                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1_dH, ia_S_kc_pu) * S_pu * N_np * N
-                I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pu) * oe.contract('kc,kc->', t1_dH, S_kc_pu) * N_np * N
+                # t_ia dt_kc/dF < dia/dR | kc >
+                I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1_dF, ia_S_kc_pu) * S_pu * N_np * N
+                I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pu) * oe.contract('kc,kc->', t1_dF, S_kc_pu) * N_np * N
 
-                # t_ia dt_klcd/dH < dia/dR | klcd >
-                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_pu) * S_pu * N_np * N
-                I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu) * N_np * N
-                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2_dH, ia_S_kc_pu, S_kc_pu) * N_np * N
+                # t_ia dt_klcd/dF < dia/dR | klcd >
+                I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_kcld_pu) * S_pu * N_np * N
+                I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pu) * oe.contract('klcd,kcld->', t2_dF - np.swapaxes(t2_dF, 2, 3), S_kcld_pu) * N_np * N
+                I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2_dF, ia_S_kc_pu, S_kc_pu) * N_np * N
 
-                # t_ijab dt_kc/dH < dijab/dR | kc >
-                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1_dH, iajb_S_kc_pu) * S_pu * N_np * N
-                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pu) * oe.contract('kc,kc->', t1_dH, S_kc_pu) * N_np * N
-                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1_dH, ia_S_kc_pu, ia_S_pu) * N_np * N
+                # t_ijab dt_kc/dF < dijab/dR | kc >
+                I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1_dF, iajb_S_kc_pu) * S_pu * N_np * N
+                I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pu) * oe.contract('kc,kc->', t1_dF, S_kc_pu) * N_np * N
+                I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1_dF, ia_S_kc_pu, ia_S_pu) * N_np * N
 
-            # dt_ijab/dH < d0/dR | klcd >
-            I_0D += 0.5 * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu) * S_pu * N_np * N
-            I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2_dH, S_kc_pu), S_kc_pu) * N_np * N
+            # dt_ijab/dF < d0/dR | klcd >
+            I_0D += 0.5 * oe.contract('klcd,kcld->', t2_dF - np.swapaxes(t2_dF, 2, 3), S_kcld_pu) * S_pu * N_np * N
+            I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2_dF, S_kc_pu), S_kc_pu) * N_np * N
 
-            # t_ijab dt_klcd/dH < dijab/dR | klcd >
-            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_pu) * S_pu * N_np * N
-            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_pu) * N_np * N
-            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH, iajb_S_kc_pu, S_kc_pu) * N_np * N
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_pu, ia_S_pu) * N_np * N
-            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_pu, ia_S_kcld_pu) * N_np * N
-            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2_dH, ia_S_kc_pu, ia_S_kc_pu) * N_np * N
+            # t_ijab dt_klcd/dF < dijab/dR | klcd >
+            I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dF - np.swapaxes(t2_dF, 2, 3), iajb_S_kcld_pu) * S_pu * N_np * N
+            I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pu) * oe.contract('klcd,kcld->', t2_dF - np.swapaxes(t2_dF, 2, 3), S_kcld_pu) * N_np * N
+            I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dF, iajb_S_kc_pu, S_kc_pu) * N_np * N
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_kcld_pu, ia_S_pu) * N_np * N
+            I_DD += 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_pu, ia_S_kcld_pu) * N_np * N
+            I_DD += 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2_dF, ia_S_kc_pu, ia_S_kc_pu) * N_np * N
             del S_pu; del ia_S_pu; del S_kc_pu; del iajb_S_pu; del S_kcld_pu; del ia_S_kc_pu; del iajb_S_kc_pu; del ia_S_kcld_pu; del iajb_S_kcld_pu
             gc.collect()
 
@@ -881,34 +891,34 @@ class AAT(object):
             S_nu, ia_S_nu, S_kc_nu, iajb_S_nu, S_kcld_nu, ia_S_kc_nu, iajb_S_kc_nu, ia_S_kcld_nu, iajb_S_kcld_nu = self.compute_all_dets(self.overlap_nu[alpha])
 
             if self.parameters['method'] == 'CISD':
-                # dt_kc/dH < d0/dR | kc >
-                I_0S -= 2 * oe.contract('kc,kc->', t1_dH, S_kc_nu) * S_nu * N_nn * N
+                # dt_kc/dF < d0/dR | kc >
+                I_0S -= 2 * oe.contract('kc,kc->', t1_dF, S_kc_nu) * S_nu * N_nn * N
 
-                # t_ia dt_kc/dH < dia/dR | kc >
-                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1_dH, ia_S_kc_nu) * S_nu * N_nn * N
-                I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_nu) * oe.contract('kc,kc->', t1_dH, S_kc_nu) * N_nn * N
+                # t_ia dt_kc/dF < dia/dR | kc >
+                I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1_dF, ia_S_kc_nu) * S_nu * N_nn * N
+                I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_nu) * oe.contract('kc,kc->', t1_dF, S_kc_nu) * N_nn * N
 
-                # t_ia dt_klcd/dH < dia/dR | klcd >
-                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_nu) * S_nu * N_nn * N
-                I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_nu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu) * N_nn * N
-                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2_dH, ia_S_kc_nu, S_kc_nu) * N_nn * N
+                # t_ia dt_klcd/dF < dia/dR | klcd >
+                I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_kcld_nu) * S_nu * N_nn * N
+                I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_nu) * oe.contract('klcd,kcld->', t2_dF - np.swapaxes(t2_dF, 2, 3), S_kcld_nu) * N_nn * N
+                I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2_dF, ia_S_kc_nu, S_kc_nu) * N_nn * N
 
-                # t_ijab dt_kc/dH < dijab/dR | kc >
-                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1_dH, iajb_S_kc_nu) * S_nu * N_nn * N
-                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nu) * oe.contract('kc,kc->', t1_dH, S_kc_nu) * N_nn * N
-                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1_dH, ia_S_kc_nu, ia_S_nu) * N_nn * N
+                # t_ijab dt_kc/dF < dijab/dR | kc >
+                I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1_dF, iajb_S_kc_nu) * S_nu * N_nn * N
+                I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nu) * oe.contract('kc,kc->', t1_dF, S_kc_nu) * N_nn * N
+                I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1_dF, ia_S_kc_nu, ia_S_nu) * N_nn * N
 
-            # dt_ijab/dH < d0/dR | klcd >
-            I_0D -= 0.5 * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu) * S_nu * N_nn * N
-            I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2_dH, S_kc_nu), S_kc_nu) * N_nn * N
+            # dt_ijab/dF < d0/dR | klcd >
+            I_0D -= 0.5 * oe.contract('klcd,kcld->', t2_dF - np.swapaxes(t2_dF, 2, 3), S_kcld_nu) * S_nu * N_nn * N
+            I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2_dF, S_kc_nu), S_kc_nu) * N_nn * N
 
-            # t_ijab dt_klcd/dH < dijab/dR | klcd >
-            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH - np.swapaxes(t2_dH, 2, 3), iajb_S_kcld_nu) * S_nu * N_nn * N
-            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nu) * oe.contract('klcd,kcld->', t2_dH - np.swapaxes(t2_dH, 2, 3), S_kcld_nu) * N_nn * N
-            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dH, iajb_S_kc_nu, S_kc_nu) * N_nn * N
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_kcld_nu, ia_S_nu) * N_nn * N
-            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2_dH - np.swapaxes(t2_dH, 2, 3), ia_S_nu, ia_S_kcld_nu) * N_nn * N
-            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2_dH, ia_S_kc_nu, ia_S_kc_nu) * N_nn * N
+            # t_ijab dt_klcd/dF < dijab/dR | klcd >
+            I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dF - np.swapaxes(t2_dF, 2, 3), iajb_S_kcld_nu) * S_nu * N_nn * N
+            I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nu) * oe.contract('klcd,kcld->', t2_dF - np.swapaxes(t2_dF, 2, 3), S_kcld_nu) * N_nn * N
+            I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2_dF, iajb_S_kc_nu, S_kc_nu) * N_nn * N
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,iakcld,jb->', t2_conj, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_kcld_nu, ia_S_nu) * N_nn * N
+            I_DD -= 0.125 * 2 * oe.contract('ijab,klcd,ia,jbkcld->', t2_conj, t2_dF - np.swapaxes(t2_dF, 2, 3), ia_S_nu, ia_S_kcld_nu) * N_nn * N
+            I_DD -= 0.125 * 2 * 4 * oe.contract('ijab,klcd,iakc,jbld->', t2_conj, t2_dF, ia_S_kc_nu, ia_S_kc_nu) * N_nn * N
             del S_nu; del ia_S_nu; del S_kc_nu; del iajb_S_nu; del S_kcld_nu; del ia_S_kc_nu; del iajb_S_kc_nu; del ia_S_kcld_nu; del iajb_S_kcld_nu
             gc.collect()
 
@@ -916,35 +926,35 @@ class AAT(object):
             S_pp, ia_S_pp, S_kc_pp, iajb_S_pp, S_kcld_pp, ia_S_kc_pp, iajb_S_kc_pp, ia_S_kcld_pp, iajb_S_kcld_pp = self.compute_all_dets(self.overlap_pp[alpha][beta])
 
             if self.parameters['method'] == 'CISD':
-                # t_kc < d0/dR | dkc/dH >
+                # t_kc < d0/dR | dkc/dF >
                 I_0S += 2 * oe.contract('kc,kc->', t1, S_kc_pp) * S_pp * N_np * N_mp
 
-                # t_ia < dia/dR | d0/dH >
+                # t_ia < dia/dR | d0/dF >
                 I_S0 += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * S_pp * N_np * N_mp
 
-                # t_ia t_kc < dia/dR | dkc/dH >
+                # t_ia t_kc < dia/dR | dkc/dF >
                 I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_pp) * S_pp * N_np * N_mp
                 I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * oe.contract('kc,kc->', t1, S_kc_pp) * N_np * N_mp
 
-                # t_ia t_klcd < dia/dR | dklcd/dH >
+                # t_ia t_klcd < dia/dR | dklcd/dF >
                 I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pp) * S_pp * N_np * N_mp
                 I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pp) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp) * N_np * N_mp
                 I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_pp, S_kc_pp) * N_np * N_mp
 
-                # t_ijab t_kc < dijab/dR | dkc/dH >
+                # t_ijab t_kc < dijab/dR | dkc/dF >
                 I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_pp) * S_pp * N_np * N_mp
                 I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * oe.contract('kc,kc->', t1, S_kc_pp) * N_np * N_mp
                 I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_pp, ia_S_pp) * N_np * N_mp
 
-            # t_klcd < d0/dR | dklcd/dH >
+            # t_klcd < d0/dR | dklcd/dF >
             I_0D += 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp) * S_pp * N_np * N_mp
             I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_pp), S_kc_pp) * N_np * N_mp
 
-            # t_ijab < dijab/dR | d0/dH >
+            # t_ijab < dijab/dR | d0/dF >
             I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * S_pp * N_np * N_mp
             I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_pp), ia_S_pp) * N_np * N_mp
 
-            # t_ijab t_klcd < dijab/dR | dklcd/dH >
+            # t_ijab t_klcd < dijab/dR | dklcd/dF >
             I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_pp) * S_pp * N_np * N_mp
             I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pp) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pp) * N_np * N_mp
             I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_pp, S_kc_pp) * N_np * N_mp
@@ -958,35 +968,35 @@ class AAT(object):
             S_pn, ia_S_pn, S_kc_pn, iajb_S_pn, S_kcld_pn, ia_S_kc_pn, iajb_S_kc_pn, ia_S_kcld_pn, iajb_S_kcld_pn = self.compute_all_dets(self.overlap_pn[alpha][beta])
 
             if self.parameters['method'] == 'CISD':
-                # t_kc < d0/dR | dkc/dH >
+                # t_kc < d0/dR | dkc/dF >
                 I_0S -= 2 * oe.contract('kc,kc->', t1, S_kc_pn) * S_pn * N_np * N_mn
 
-                # t_ia < dia/dR | d0/dH >
+                # t_ia < dia/dR | d0/dF >
                 I_S0 -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * S_pn * N_np * N_mn
 
-                # t_ia t_kc < dia/dR | dkc/dH >
+                # t_ia t_kc < dia/dR | dkc/dF >
                 I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_pn) * S_pn * N_np * N_mn
                 I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * oe.contract('kc,kc->', t1, S_kc_pn) * N_np * N_mn
 
-                # t_ia t_klcd < dia/dR | dklcd/dH >
+                # t_ia t_klcd < dia/dR | dklcd/dF >
                 I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_pn) * S_pn * N_np * N_mn
                 I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_pn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn) * N_np * N_mn
                 I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_pn, S_kc_pn) * N_np * N_mn
 
-                # t_ijab t_kc < dijab/dR | dkc/dH >
+                # t_ijab t_kc < dijab/dR | dkc/dF >
                 I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_pn) * S_pn * N_np * N_mn
                 I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * oe.contract('kc,kc->', t1, S_kc_pn) * N_np * N_mn
                 I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_pn, ia_S_pn) * N_np * N_mn
 
-            # t_klcd < d0/dR | dklcd/dH >
+            # t_klcd < d0/dR | dklcd/dF >
             I_0D -= 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn) * S_pn * N_np * N_mn
             I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_pn), S_kc_pn) * N_np * N_mn
 
-            # t_ijab < dijab/dR | d0/dH >
+            # t_ijab < dijab/dR | d0/dF >
             I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * S_pn * N_np * N_mn
             I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_pn), ia_S_pn) * N_np * N_mn
 
-            # t_ijab t_klcd < dijab/dR | dklcd/dH >
+            # t_ijab t_klcd < dijab/dR | dklcd/dF >
             I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_pn) * S_pn * N_np * N_mn
             I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_pn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_pn) * N_np * N_mn
             I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_pn, S_kc_pn) * N_np * N_mn
@@ -1000,35 +1010,35 @@ class AAT(object):
             S_np, ia_S_np, S_kc_np, iajb_S_np, S_kcld_np, ia_S_kc_np, iajb_S_kc_np, ia_S_kcld_np, iajb_S_kcld_np = self.compute_all_dets(self.overlap_np[alpha][beta])
 
             if self.parameters['method'] == 'CISD':
-                # t_kc < d0/dR | dkc/dH >
+                # t_kc < d0/dR | dkc/dF >
                 I_0S -= 2 * oe.contract('kc,kc->', t1, S_kc_np) * S_np * N_nn * N_mp
 
-                # t_ia < dia/dR | d0/dH >
+                # t_ia < dia/dR | d0/dF >
                 I_S0 -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_np) * S_np * N_nn * N_mp
 
-                # t_ia t_kc < dia/dR | dkc/dH >
+                # t_ia t_kc < dia/dR | dkc/dF >
                 I_SS -= 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_np) * S_np * N_nn * N_mp
                 I_SS -= 2 * oe.contract('ia,ia->', t1_conj, ia_S_np) * oe.contract('kc,kc->', t1, S_kc_np) * N_nn * N_mp
 
-                # t_ia t_klcd < dia/dR | dklcd/dH >
+                # t_ia t_klcd < dia/dR | dklcd/dF >
                 I_SD -= 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_np) * S_np * N_nn * N_mp
                 I_SD -= 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_np) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np) * N_nn * N_mp
                 I_SD -= 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_np, S_kc_np) * N_nn * N_mp
 
-                # t_ijab t_kc < dijab/dR | dkc/dH >
+                # t_ijab t_kc < dijab/dR | dkc/dF >
                 I_DS -= 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_np) * S_np * N_nn * N_mp
                 I_DS -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * oe.contract('kc,kc->', t1, S_kc_np) * N_nn * N_mp
                 I_DS -= 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_np, ia_S_np) * N_nn * N_mp
 
-            # t_klcd < d0/dR | dklcd/dH >
+            # t_klcd < d0/dR | dklcd/dF >
             I_0D -= 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np) * S_np * N_nn * N_mp
             I_0D -= oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_np), S_kc_np) * N_nn * N_mp
 
-            # t_ijab < dijab/dR | d0/dH >
+            # t_ijab < dijab/dR | d0/dF >
             I_D0 -= 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * S_np * N_nn * N_mp
             I_D0 -= oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_np), ia_S_np) * N_nn * N_mp
 
-            # t_ijab t_klcd < dijab/dR | dklcd/dH >
+            # t_ijab t_klcd < dijab/dR | dklcd/dF >
             I_DD -= 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_np) * S_np * N_nn * N_mp
             I_DD -= 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_np) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_np) * N_nn * N_mp
             I_DD -= 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_np, S_kc_np) * N_nn * N_mp
@@ -1042,35 +1052,35 @@ class AAT(object):
             S_nn, ia_S_nn, S_kc_nn, iajb_S_nn, S_kcld_nn, ia_S_kc_nn, iajb_S_kc_nn, ia_S_kcld_nn, iajb_S_kcld_nn = self.compute_all_dets(self.overlap_nn[alpha][beta])
 
             if self.parameters['method'] == 'CISD':
-                # t_kc < d0/dR | dkc/dH >
+                # t_kc < d0/dR | dkc/dF >
                 I_0S += 2 * oe.contract('kc,kc->', t1, S_kc_nn) * S_nn * N_nn * N_mn
 
-                # t_ia < dia/dR | d0/dH >
+                # t_ia < dia/dR | d0/dF >
                 I_S0 += 2 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * S_nn * N_nn * N_mn
 
-                # t_ia t_kc < dia/dR | dkc/dH >
+                # t_ia t_kc < dia/dR | dkc/dF >
                 I_SS += 2 * oe.contract('ia,kc,iakc->', t1_conj, t1, ia_S_kc_nn) * S_nn * N_nn * N_mn
                 I_SS += 2 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * oe.contract('kc,kc->', t1, S_kc_nn) * N_nn * N_mn
 
-                # t_ia t_klcd < dia/dR | dklcd/dH >
+                # t_ia t_klcd < dia/dR | dklcd/dF >
                 I_SD += 0.5 * oe.contract('ia,klcd,iakcld->', t1_conj, t2 - np.swapaxes(t2, 2, 3), ia_S_kcld_nn) * S_nn * N_nn * N_mn
                 I_SD += 0.5 * oe.contract('ia,ia->', t1_conj, ia_S_nn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn) * N_nn * N_mn
                 I_SD += 2 * oe.contract('ia,klcd,iakc,ld->', t1_conj, t2, ia_S_kc_nn, S_kc_nn) * N_nn * N_mn
 
-                # t_ijab t_kc < dijab/dR | dkc/dH >
+                # t_ijab t_kc < dijab/dR | dkc/dF >
                 I_DS += 0.5 * oe.contract('ijab,kc,iajbkc->', t2_conj - np.swapaxes(t2_conj, 2, 3), t1, iajb_S_kc_nn) * S_nn * N_nn * N_mn
                 I_DS += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * oe.contract('kc,kc->', t1, S_kc_nn) * N_nn * N_mn
                 I_DS += 2 * oe.contract('ijab,kc,iakc,jb->', t2_conj, t1, ia_S_kc_nn, ia_S_nn) * N_nn * N_mn
 
-            # t_klcd < d0/dR | dklcd/dH >
+            # t_klcd < d0/dR | dklcd/dF >
             I_0D += 0.5 * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn) * S_nn * N_nn * N_mn
             I_0D += oe.contract('ld,ld->', oe.contract('klcd,kc->ld', t2, S_kc_nn), S_kc_nn) * N_nn * N_mn
 
-            # t_ijab < dijab/dR | d0/dH >
+            # t_ijab < dijab/dR | d0/dF >
             I_D0 += 0.5 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * S_nn * N_nn * N_mn
             I_D0 += oe.contract('jb,jb->', oe.contract('ijab,ia->jb', t2_conj, ia_S_nn), ia_S_nn) * N_nn * N_mn
 
-            # t_ijab t_klcd < dijab/dR | dklcd/dH >
+            # t_ijab t_klcd < dijab/dR | dklcd/dF >
             I_DD += 0.125 * oe.contract('ijab,klcd,iajbkcld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2 - np.swapaxes(t2, 2, 3), iajb_S_kcld_nn) * S_nn * N_nn * N_mn
             I_DD += 0.125 * oe.contract('ijab,iajb->', t2_conj - np.swapaxes(t2_conj, 2, 3), iajb_S_nn) * oe.contract('klcd,kcld->', t2 - np.swapaxes(t2, 2, 3), S_kcld_nn) * N_nn * N_mn
             I_DD += 0.125 * 4 * oe.contract('ijab,klcd,iajbkc,ld->', t2_conj - np.swapaxes(t2_conj, 2, 3), t2, iajb_S_kc_nn, S_kc_nn) * N_nn * N_mn
@@ -1084,12 +1094,11 @@ class AAT(object):
         
 
         t1 = time.time()
-        print(f"AAT element computed in {t1-t0} seconds.")
+        print(f"{self.perturbation.name} element computed in {t1-t0} seconds.")
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
-################## New Code ################
 
     def convert_SO_coefficients(self, overlap, bra_T_list, ket_T_list):
         """ Compute determinant coefficients in a biorthonormal basis using the LU factorization. """
@@ -1250,8 +1259,8 @@ class AAT(object):
 
 
 
-    def compute_SO_aats_LU(self, alpha, beta, normalization='full'):
-        """Compute one AAT element (alpha, beta) in the spin-orbital basis
+    def compute_SO_element_LU(self, alpha, beta, normalization='full'):
+        """Compute the electronic part of one tensor element (alpha, beta) in the spin-orbital basis
         using a biorthonormal representation of the perturbed orbitals
         obtained by and LU factorization.
 
@@ -1263,14 +1272,14 @@ class AAT(object):
         alpha : int
             Nuclear displacement index (0 to 3*natom - 1).
         beta : int
-            Magnetic field direction index (0, 1, or 2).
+            Field direction index (0, 1, or 2).
         normalization : {'full', 'intermediate'}, optional
             Wavefunction normalization convention (default ``'full'``).
 
         Returns
         -------
         float
-            The imaginary part of the central-difference AAT element.
+            overlap_prefactor / (4 h_R h_F) times the imaginary part of the central-difference overlap sum.
         """
         t0 = time.time()
         # Setting up normalization factors.
@@ -1278,13 +1287,13 @@ class AAT(object):
 
         # Setting up t-amplitude derivatives.
         dT_dR = []
-        dT_dH = []
+        dT_dF = []
         T_bra = []
         T_ket = []
 
         for x in range(3):
             dT_dR.append(np.conjugate(self.nuc_pos_T[alpha][x] - self.nuc_neg_T[alpha][x]))
-            dT_dH.append(self.mag_pos_T[beta][x] - self.mag_neg_T[beta][x])
+            dT_dF.append(self.field_pos_T[beta][x] - self.field_neg_T[beta][x])
             T_bra.append(np.conjugate(self.unperturbed_T[x]))
             T_ket.append(self.unperturbed_T[x])
 
@@ -1295,36 +1304,36 @@ class AAT(object):
 
         if np.ndim(dT_dR[1]) == 0:
             dT_dR[1] = np.zeros((no-nf,nv))
-        if np.ndim(dT_dH[1]) == 0:
-            dT_dH[1] = np.zeros((no-nf,nv))
+        if np.ndim(dT_dF[1]) == 0:
+            dT_dF[1] = np.zeros((no-nf,nv))
 
         # Move the perturbation from the overlap matrix to the determinant coefficients by LU decomposition.
         T_nump_bra, T_nump_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_up[beta]), dT_dR, T_ket)
         T_numn_bra, T_numn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_un[beta]), dT_dR, T_ket)
 
-        T_npmu_bra, T_npmu_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pu[alpha]), T_bra, dT_dH)
-        T_nnmu_bra, T_nnmu_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_nu[alpha]), T_bra, dT_dH)
+        T_npmu_bra, T_npmu_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pu[alpha]), T_bra, dT_dF)
+        T_nnmu_bra, T_nnmu_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_nu[alpha]), T_bra, dT_dF)
 
         T_npmp_bra, T_npmp_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pp[alpha][beta]), T_bra, T_ket)
         T_npmn_bra, T_npmn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_pn[alpha][beta]), T_bra, T_ket)
         T_nnmp_bra, T_nnmp_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_np[alpha][beta]), T_bra, T_ket)
         T_nnmn_bra, T_nnmn_ket = self.convert_SO_coefficients(self.spin_orbital_overlap(self.overlap_nn[alpha][beta]), T_bra, T_ket)
 
-        # Compute the HF term of the AATs.
-        I_00 = dT_dR[0] * dT_dH[0] * N * N
+        # Compute the HF term.
+        I_00 = dT_dR[0] * dT_dF[0] * N * N
         I_00 += T_nump_bra[0] * T_nump_ket[0] * N * N_mp - T_numn_bra[0] * T_numn_ket[0] * N * N_mn
         I_00 += T_npmu_bra[0] * T_npmu_ket[0] * N_np * N - T_nnmu_bra[0] * T_nnmu_ket[0] * N_nn * N
         I_00 += T_npmp_bra[0] * T_npmp_ket[0] * N_np * N_mp - T_npmn_bra[0] * T_npmn_ket[0] * N_np * N_mn - T_nnmp_bra[0] * T_nnmp_ket[0] * N_nn * N_mp + T_nnmn_bra[0] * T_nnmn_ket[0] * N_nn * N_mn
 
         if self.parameters['method'] != 'RHF':
             # Add singles contribution (for all methods).
-            I_SS =  oe.contract('ia,ia->', dT_dR[1], dT_dH[1]) * N * N
+            I_SS =  oe.contract('ia,ia->', dT_dR[1], dT_dF[1]) * N * N
             I_SS += oe.contract('ia,ia->', T_nump_bra[1], T_nump_ket[1]) * N * N_mp - oe.contract('ia,ia->', T_numn_bra[1], T_numn_ket[1]) * N * N_mn 
             I_SS += oe.contract('ia,ia->', T_npmu_bra[1], T_npmu_ket[1]) * N_np * N - oe.contract('ia,ia->', T_nnmu_bra[1], T_nnmu_ket[1]) * N_nn * N
             I_SS += oe.contract('ia,ia->', T_npmp_bra[1], T_npmp_ket[1]) * N_np * N_mp - oe.contract('ia,ia->', T_npmn_bra[1], T_npmn_ket[1]) * N_np * N_mn - oe.contract('ia,ia->', T_nnmp_bra[1], T_nnmp_ket[1]) * N_nn * N_mp + oe.contract('ia,ia->', T_nnmn_bra[1], T_nnmn_ket[1]) * N_nn * N_mn
 
             # Add doubles contribution (for all methods).
-            I_DD =  0.25 * (oe.contract('ijab,ijab->', dT_dR[2], dT_dH[2]) * N * N)
+            I_DD =  0.25 * (oe.contract('ijab,ijab->', dT_dR[2], dT_dF[2]) * N * N)
             I_DD += 0.25 * (oe.contract('ijab,ijab->', T_nump_bra[2], T_nump_ket[2]) * N * N_mp - oe.contract('ijab,ijab->', T_numn_bra[2], T_numn_ket[2]) * N * N_mn)
             I_DD += 0.25 * (oe.contract('ijab,ijab->', T_npmu_bra[2], T_npmu_ket[2]) * N_np * N - oe.contract('ijab,ijab->', T_nnmu_bra[2], T_nnmu_ket[2]) * N_nn * N)
             I_DD += 0.25 * (oe.contract('ijab,ijab->', T_npmp_bra[2], T_npmp_ket[2]) * N_np * N_mp - oe.contract('ijab,ijab->', T_npmn_bra[2], T_npmn_ket[2]) * N_np * N_mn - oe.contract('ijab,ijab->', T_nnmp_bra[2], T_nnmp_ket[2]) * N_nn * N_mp + oe.contract('ijab,ijab->', T_nnmn_bra[2], T_nnmn_ket[2]) * N_nn * N_mn)
@@ -1335,9 +1344,9 @@ class AAT(object):
         I = I_00 + I_DD + I_SS
 
         t1 =time.time()
-        print(f"AAT element computed in {t1-t0} seconds by LU decomposition.")
+        print(f"{self.perturbation.name} element computed in {t1-t0} seconds by LU decomposition.")
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
+        return self.finite_difference_factor * I.imag
 
 
 
@@ -1357,8 +1366,8 @@ class AAT(object):
         N = inverse_norm(self.unperturbed_T, singles)
         N_np = inverse_norm(self.nuc_pos_T[alpha], singles)
         N_nn = inverse_norm(self.nuc_neg_T[alpha], singles)
-        N_mp = inverse_norm(self.mag_pos_T[beta], singles)
-        N_mn = inverse_norm(self.mag_neg_T[beta], singles)
+        N_mp = inverse_norm(self.field_pos_T[beta], singles)
+        N_mn = inverse_norm(self.field_neg_T[beta], singles)
 
         return N, N_np, N_nn, N_mp, N_mn
 
@@ -1554,8 +1563,8 @@ class AAT(object):
 
 
 
-    def compute_spatial_aats_LU(self, alpha, beta, normalization='full'):
-        """Compute one AAT element (alpha, beta) in the spatial orbital basis
+    def compute_spatial_element_LU(self, alpha, beta, normalization='full'):
+        """Compute the electronic part of one tensor element (alpha, beta) in the spatial orbital basis
         using a biorthonormal representation of the perturbed orbitals
         obtained by an LU factorization.
 
@@ -1567,14 +1576,14 @@ class AAT(object):
         alpha : int
             Nuclear displacement index (0 to 3*natom - 1).
         beta : int
-            Magnetic field direction index (0, 1, or 2).
+            Field direction index (0, 1, or 2).
         normalization : {'full', 'intermediate'}, optional
             Wavefunction normalization convention (default ``'full'``).
 
         Returns
         -------
         float
-            The imaginary part of the central-difference AAT element.
+            overlap_prefactor / (4 h_R h_F) times the imaginary part of the central-difference overlap sum.
         """
         t0 = time.time()
         # Setting up normalization factors.
@@ -1582,13 +1591,13 @@ class AAT(object):
 
         # Setting up t-amplitude derivatives.
         dT_dR = []
-        dT_dH = []
+        dT_dF = []
         T_bra = []
         T_ket = []
 
         for x in range(3):
             dT_dR.append(np.conjugate(self.nuc_pos_T[alpha][x] - self.nuc_neg_T[alpha][x]))
-            dT_dH.append(self.mag_pos_T[beta][x] - self.mag_neg_T[beta][x])
+            dT_dF.append(self.field_pos_T[beta][x] - self.field_neg_T[beta][x])
             T_bra.append(np.conjugate(self.unperturbed_T[x]))
             T_ket.append(self.unperturbed_T[x])
 
@@ -1599,36 +1608,36 @@ class AAT(object):
 
         if np.ndim(dT_dR[1]) == 0:
             dT_dR[1] = np.zeros((no-nf,nv))
-        if np.ndim(dT_dH[1]) == 0:
-            dT_dH[1] = np.zeros((no-nf,nv))
+        if np.ndim(dT_dF[1]) == 0:
+            dT_dF[1] = np.zeros((no-nf,nv))
 
         # Move the perturbation from the overlap matrix to the determinant coefficients by LU decomposition.
         T_nump_bra, T_nump_ket = self.convert_spatial_coefficients(self.overlap_up[beta], dT_dR, T_ket)
         T_numn_bra, T_numn_ket = self.convert_spatial_coefficients(self.overlap_un[beta], dT_dR, T_ket)
 
-        T_npmu_bra, T_npmu_ket = self.convert_spatial_coefficients(self.overlap_pu[alpha], T_bra, dT_dH)
-        T_nnmu_bra, T_nnmu_ket = self.convert_spatial_coefficients(self.overlap_nu[alpha], T_bra, dT_dH)
+        T_npmu_bra, T_npmu_ket = self.convert_spatial_coefficients(self.overlap_pu[alpha], T_bra, dT_dF)
+        T_nnmu_bra, T_nnmu_ket = self.convert_spatial_coefficients(self.overlap_nu[alpha], T_bra, dT_dF)
 
         T_npmp_bra, T_npmp_ket = self.convert_spatial_coefficients(self.overlap_pp[alpha][beta], T_bra, T_ket)
         T_npmn_bra, T_npmn_ket = self.convert_spatial_coefficients(self.overlap_pn[alpha][beta], T_bra, T_ket)
         T_nnmp_bra, T_nnmp_ket = self.convert_spatial_coefficients(self.overlap_np[alpha][beta], T_bra, T_ket)
         T_nnmn_bra, T_nnmn_ket = self.convert_spatial_coefficients(self.overlap_nn[alpha][beta], T_bra, T_ket)
 
-        # Compute the HF term of the AATs.
-        I_00 = dT_dR[0] * dT_dH[0] * N * N
+        # Compute the HF term.
+        I_00 = dT_dR[0] * dT_dF[0] * N * N
         I_00 += T_nump_bra[0] * T_nump_ket[0] * N * N_mp - T_numn_bra[0] * T_numn_ket[0] * N * N_mn
         I_00 += T_npmu_bra[0] * T_npmu_ket[0] * N_np * N - T_nnmu_bra[0] * T_nnmu_ket[0] * N_nn * N
         I_00 += T_npmp_bra[0] * T_npmp_ket[0] * N_np * N_mp - T_npmn_bra[0] * T_npmn_ket[0] * N_np * N_mn - T_nnmp_bra[0] * T_nnmp_ket[0] * N_nn * N_mp + T_nnmn_bra[0] * T_nnmn_ket[0] * N_nn * N_mn
 
         if self.parameters['method'] != 'RHF':
             # Add singles contribution (for all methods). The factor of 2 sums the alpha and beta singles.
-            I_SS =  2 * oe.contract('ia,ia->', dT_dR[1], dT_dH[1]) * N * N
+            I_SS =  2 * oe.contract('ia,ia->', dT_dR[1], dT_dF[1]) * N * N
             I_SS += 2 * (oe.contract('ia,ia->', T_nump_bra[1], T_nump_ket[1]) * N * N_mp - oe.contract('ia,ia->', T_numn_bra[1], T_numn_ket[1]) * N * N_mn)
             I_SS += 2 * (oe.contract('ia,ia->', T_npmu_bra[1], T_npmu_ket[1]) * N_np * N - oe.contract('ia,ia->', T_nnmu_bra[1], T_nnmu_ket[1]) * N_nn * N)
             I_SS += 2 * (oe.contract('ia,ia->', T_npmp_bra[1], T_npmp_ket[1]) * N_np * N_mp - oe.contract('ia,ia->', T_npmn_bra[1], T_npmn_ket[1]) * N_np * N_mn - oe.contract('ia,ia->', T_nnmp_bra[1], T_nnmp_ket[1]) * N_nn * N_mp + oe.contract('ia,ia->', T_nnmn_bra[1], T_nnmn_ket[1]) * N_nn * N_mn)
 
             # Add doubles contribution (for all methods). The alpha-beta, alpha-alpha, and beta-beta blocks sum to 2 ijab,ijab - ijab,ijba.
-            I_DD =  self.contract_spatial_doubles(dT_dR[2], dT_dH[2]) * N * N
+            I_DD =  self.contract_spatial_doubles(dT_dR[2], dT_dF[2]) * N * N
             I_DD += self.contract_spatial_doubles(T_nump_bra[2], T_nump_ket[2]) * N * N_mp - self.contract_spatial_doubles(T_numn_bra[2], T_numn_ket[2]) * N * N_mn
             I_DD += self.contract_spatial_doubles(T_npmu_bra[2], T_npmu_ket[2]) * N_np * N - self.contract_spatial_doubles(T_nnmu_bra[2], T_nnmu_ket[2]) * N_nn * N
             I_DD += self.contract_spatial_doubles(T_npmp_bra[2], T_npmp_ket[2]) * N_np * N_mp - self.contract_spatial_doubles(T_npmn_bra[2], T_npmn_ket[2]) * N_np * N_mn - self.contract_spatial_doubles(T_nnmp_bra[2], T_nnmp_ket[2]) * N_nn * N_mp + self.contract_spatial_doubles(T_nnmn_bra[2], T_nnmn_ket[2]) * N_nn * N_mn
@@ -1639,53 +1648,40 @@ class AAT(object):
         I = I_00 + I_DD + I_SS
 
         t1 = time.time()
-        print(f"AAT element computed in {t1-t0} seconds by LU decomposition.")
+        print(f"{self.perturbation.name} element computed in {t1-t0} seconds by LU decomposition.")
 
-        return (1 / (4 * self.nuc_pert_strength * self.mag_pert_strength)) * I.imag
-
-
+        return self.finite_difference_factor * I.imag
 
 
 
+    def compute_nuclear_term(self):
+        """Return the nuclear part of the tensor, shape (3 * natom, 3), from perturbation.compute_nuclear_term."""
+        return self.perturbation.compute_nuclear_term(self.geom, self.Z)
 
 
 
+    def compute_tensor(self, route='spatial', normalization='full'):
+        """Compute the whole tensor, electronic and nuclear parts separately.
 
+        Parameters
+        ----------
+        route : {'spatial', 'SO', 'spatial_LU', 'SO_LU'}, optional
+            Which per-element routine computes the electronic part (default 'spatial').
+        normalization : {'full', 'intermediate'}, optional
+            Wavefunction normalization convention (default 'full').
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        Returns
+        -------
+        electronic : ndarray, shape (3 * natom, 3)
+            Electronic part.
+        nuclear : ndarray, shape (3 * natom, 3)
+            Nuclear part. The full tensor is electronic + nuclear.
+        """
+        routes = {'spatial': self.compute_spatial_element, 'SO': self.compute_SO_element,
+                  'spatial_LU': self.compute_spatial_element_LU, 'SO_LU': self.compute_SO_element_LU}
+        if route not in routes:
+            raise ValueError(f"Unknown route '{route}'; choose from {sorted(routes)}.")
+        n = 3 * len(self.Z)
+        electronic = np.array([[np.real(routes[route](lambd_alpha, beta, normalization=normalization))
+                                for beta in range(3)] for lambd_alpha in range(n)])
+        return electronic, self.compute_nuclear_term()

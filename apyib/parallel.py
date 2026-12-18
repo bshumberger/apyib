@@ -8,9 +8,8 @@ import multiprocessing as mp
 from apyib.hamiltonian import Hamiltonian
 from apyib.energy import energy
 from apyib.hf_wfn import hf_wfn
-from apyib.fin_diff import finite_difference
-from apyib.aats import AAT
-from apyib.vg_apts_fd import VG_APT
+from apyib.fin_diff import finite_difference, DisplacedWavefunctions
+from apyib.fin_diff_tensors import FiniteDifferenceTensor
 from apyib.utils import total_energy
 
 _SPATIAL_METHODS = frozenset({'RHF', 'MP2', 'CID', 'CISD'})
@@ -75,28 +74,28 @@ def _apt_worker(parameters, geom_ref, sa, alpha, sb_field, beta_field, h_nuc, h_
     return _te(E_list)
 
 
-def _aat_displacement_worker(parameters, ref_geom_str, unperturbed_C,
-                              disp_type, disp_idx, disp_sign, h):
-    """Run one displaced-geometry SCF for AAT finite-difference.
+def _displacement_worker(parameters, field_key, ref_geom_str, unperturbed_C,
+                         disp_type, disp_idx, disp_sign, h):
+    """Run one displaced SCF for a finite-difference atomic tensor.
 
-    Spawned workers receive only picklable objects.  The unperturbed BasisSet
-    is rebuilt here from ``ref_geom_str`` (cheap — no SCF, just shell data).
-    The displaced BasisSet is returned as a geometry string so the main process
-    can reconstruct the Psi4 object after all workers finish.
+    Spawned workers receive only picklable objects. The unperturbed BasisSet is rebuilt here from ``ref_geom_str``
+    (cheap: no SCF, just shell data). The displaced geometry is returned as a string so the main process can rebuild
+    the displaced BasisSet after all workers finish.
 
     Parameters
     ----------
     parameters : dict
         Calculation parameters.
+    field_key : str
+        Parameters key of the field paired with the nuclear displacements ('F_mag' for AATs, 'F_mom' for VG APTs).
     ref_geom_str : str
         Psi4 geometry string for the reference (unperturbed) geometry.
     unperturbed_C : ndarray
         MO coefficients at the reference geometry (for phase correction).
-    disp_type : str
-        ``'nuc'`` for a nuclear coordinate displacement, ``'mag'`` for a
-        magnetic field perturbation.
+    disp_type : {'nuc', 'field'}
+        A nuclear coordinate displacement or a field perturbation.
     disp_idx : int
-        Displacement index: 0…3N-1 for ``'nuc'``, 0…2 for ``'mag'``.
+        Displacement index: 0 ... 3N-1 for 'nuc', 0 ... 2 for 'field'.
     disp_sign : int
         +1 or -1.
     h : float
@@ -105,12 +104,11 @@ def _aat_displacement_worker(parameters, ref_geom_str, unperturbed_C,
     Returns
     -------
     C : ndarray
-        Phase-corrected MO coefficients at the displaced geometry.
+        Phase-corrected MO coefficients at the displaced geometry or field.
     T_list : list
-        Amplitude list at the displaced geometry.
+        Amplitude list at the displaced geometry or field.
     displaced_geom_str : str
-        Psi4 geometry string at the displaced geometry; used by the main
-        process to reconstruct the displaced BasisSet object.
+        Psi4 geometry string at the displaced geometry.
     """
     import psi4 as _psi4
     from apyib.energy import phase_corrected_energy as _pce
@@ -118,7 +116,6 @@ def _aat_displacement_worker(parameters, ref_geom_str, unperturbed_C,
     params = copy.deepcopy(parameters)
 
     # Rebuild the unperturbed BasisSet from the reference geometry string.
-    # BasisSet.build only constructs shell data — no SCF, no ERI.
     _psi4.core.clean_options()
     _psi4.set_options({'basis': params['basis']})
     _psi4.set_options({'freeze_core': params['freeze_core']})
@@ -132,68 +129,10 @@ def _aat_displacement_worker(parameters, ref_geom_str, unperturbed_C,
         geom[disp_idx // 3][disp_idx % 3] += disp_sign * h
         mol.set_geometry(_psi4.core.Matrix.from_array(geom))
         params['geom'] = mol.create_psi4_string_from_molecule()
-    else:  # 'mag'
-        params['F_mag'][disp_idx] += disp_sign * h
-
-    _, T_list, C, _ = _pce(params, unperturbed_basis, unperturbed_C)
-    return C, T_list, params['geom']
-
-
-def _vg_apt_displacement_worker(parameters, ref_geom_str, unperturbed_C,
-                                 disp_type, disp_idx, disp_sign, h):
-    """Run one displaced-geometry SCF for VG APT finite-difference.
-
-    Identical in structure to :func:`_aat_displacement_worker` but perturbs
-    the vector potential field (``F_mom``) rather than the magnetic field
-    (``F_mag``) for momentum-field displacements.
-
-    Parameters
-    ----------
-    parameters : dict
-        Calculation parameters.
-    ref_geom_str : str
-        Psi4 geometry string for the reference (unperturbed) geometry.
-    unperturbed_C : ndarray
-        MO coefficients at the reference geometry (for phase correction).
-    disp_type : str
-        ``'nuc'`` for a nuclear coordinate displacement, ``'mom'`` for a
-        vector potential field perturbation.
-    disp_idx : int
-        Displacement index: 0…3N-1 for ``'nuc'``, 0…2 for ``'mom'``.
-    disp_sign : int
-        +1 or -1.
-    h : float
-        Perturbation step size.
-
-    Returns
-    -------
-    C : ndarray
-        Phase-corrected MO coefficients at the displaced geometry.
-    T_list : list
-        Amplitude list at the displaced geometry.
-    displaced_geom_str : str
-        Psi4 geometry string at the displaced geometry; used by the main
-        process to reconstruct the displaced BasisSet object.
-    """
-    import psi4 as _psi4
-    from apyib.energy import phase_corrected_energy as _pce
-
-    params = copy.deepcopy(parameters)
-
-    _psi4.core.clean_options()
-    _psi4.set_options({'basis': params['basis']})
-    _psi4.set_options({'freeze_core': params['freeze_core']})
-    ref_mol = _psi4.geometry(ref_geom_str)
-    unperturbed_basis = _psi4.core.BasisSet.build(ref_mol)
-
-    if disp_type == 'nuc':
-        mol = _psi4.geometry(ref_geom_str)
-        geom = mol.geometry().np.copy()
-        geom[disp_idx // 3][disp_idx % 3] += disp_sign * h
-        mol.set_geometry(_psi4.core.Matrix.from_array(geom))
-        params['geom'] = mol.create_psi4_string_from_molecule()
-    else:  # 'mom'
-        params['F_mom'][disp_idx] += disp_sign * h
+    elif disp_type == 'field':
+        params[field_key][disp_idx] += disp_sign * h
+    else:
+        raise ValueError(f"Unknown displacement type '{disp_type}'; expected 'nuc' or 'field'.")
 
     _, T_list, C, _ = _pce(params, unperturbed_basis, unperturbed_C)
     return C, T_list, params['geom']
@@ -298,139 +237,38 @@ def compute_parallel_apt(parameters, nuc_pert_strength, elec_pert_strength, num_
     return (pos_mu - neg_mu) / (2 * h_nuc)
 
 
-def compute_parallel_aats(parameters, nuc_pert_strength, mag_pert_strength,
-                           normalization='full', num_processes=4):
-    """Compute finite-difference AATs with all displaced-geometry SCFs parallelized.
+def compute_parallel_tensor(parameters, perturbation, nuc_pert_strength, field_pert_strength,
+                            normalization='full', num_processes=4):
+    """Compute a finite-difference atomic tensor with all displaced SCFs parallelized.
 
-    All 2*(3N) nuclear and 6 magnetic-field displacement SCFs are dispatched
-    simultaneously to spawned workers; each worker rebuilds the unperturbed
-    BasisSet internally (cheap — no SCF) and returns only picklable objects
-    (numpy arrays and a geometry string).  The main process reconstructs the
-    displaced BasisSet objects before building the AAT contraction object.
-    The subsequent tensor contractions also run in a spawned pool.
+    All 2*(3N) nuclear and 6 field displacement SCFs are dispatched at once to spawned workers; each rebuilds the
+    unperturbed BasisSet internally and returns only picklable objects. The main process rebuilds the displaced
+    BasisSets, builds the tensor object, and dispatches the element contractions to a second spawned pool.
 
     Parameters
     ----------
     parameters : dict
-        Calculation parameters.
+        Calculation parameters. The field key of the perturbation is inserted as [0.0, 0.0, 0.0] if absent.
+    perturbation : FieldPerturbation
+        The field paired with the nuclear displacements (perturbations.MAGNETIC_FIELD for AATs,
+        perturbations.VECTOR_POTENTIAL for VG APTs).
     nuc_pert_strength : float
-        Step size for nuclear coordinate displacements (Bohr).
-    mag_pert_strength : float
-        Step size for magnetic field perturbations (a.u.).
+        Step size for nuclear coordinate displacements (bohr).
+    field_pert_strength : float
+        Step size for the field perturbations (a.u.).
     normalization : str, optional
-        Normalization convention passed to the AAT compute functions.
+        Normalization convention passed to the element routines.
     num_processes : int, optional
         Number of worker processes for each multiprocessing pool (default 4).
 
     Returns
     -------
-    I : ndarray, shape (3*natom, 3)
-        Atomic axial tensor array.
+    electronic : ndarray, shape (3*natom, 3)
+        Electronic part of the tensor.
+    nuclear : ndarray, shape (3*natom, 3)
+        Nuclear part of the tensor. The full tensor is electronic + nuclear.
     """
-    E_list, T_list, C, basis = energy(parameters)
-    print("Total Energy: ", total_energy(E_list))
-
-    H = Hamiltonian(parameters)
-    wfn = hf_wfn(H)
-    natom = H.molecule.natom()
-    n = 3 * natom
-    ref_geom_str = parameters['geom']
-
-    # Enumerate all 2n + 6 displacement jobs.
-    # Job order: nuc_pos[0..n-1], nuc_neg[0..n-1], mag_pos[0..2], mag_neg[0..2].
-    jobs = (
-        [(parameters, ref_geom_str, C, 'nuc', alpha, +1, nuc_pert_strength) for alpha in range(n)] +
-        [(parameters, ref_geom_str, C, 'nuc', alpha, -1, nuc_pert_strength) for alpha in range(n)] +
-        [(parameters, ref_geom_str, C, 'mag', beta,  +1, mag_pert_strength) for beta  in range(3)] +
-        [(parameters, ref_geom_str, C, 'mag', beta,  -1, mag_pert_strength) for beta  in range(3)]
-    )
-
-    ctx = mp.get_context('spawn')
-    with ctx.Pool(processes=num_processes, initializer=_psi4_worker_init) as pool:
-        disp_results = pool.starmap(_aat_displacement_worker, jobs)
-
-    # Unpack results by job-order slice.
-    nuc_pos_C    = [disp_results[alpha][0]          for alpha in range(n)]
-    nuc_pos_T    = [disp_results[alpha][1]          for alpha in range(n)]
-    nuc_pos_geom = [disp_results[alpha][2]          for alpha in range(n)]
-    nuc_neg_C    = [disp_results[n + alpha][0]      for alpha in range(n)]
-    nuc_neg_T    = [disp_results[n + alpha][1]      for alpha in range(n)]
-    nuc_neg_geom = [disp_results[n + alpha][2]      for alpha in range(n)]
-    mag_pos_C    = [disp_results[2*n + beta][0]     for beta  in range(3)]
-    mag_pos_T    = [disp_results[2*n + beta][1]     for beta  in range(3)]
-    mag_neg_C    = [disp_results[2*n + 3 + beta][0] for beta  in range(3)]
-    mag_neg_T    = [disp_results[2*n + 3 + beta][1] for beta  in range(3)]
-
-    # Reconstruct displaced BasisSet objects from geometry strings.
-    # BasisSet.build is cheap (no SCF); only shell data is constructed.
-    psi4.core.clean_options()
-    psi4.set_options({'basis': parameters['basis']})
-    psi4.set_options({'freeze_core': parameters['freeze_core']})
-    nuc_pos_basis = [psi4.core.BasisSet.build(psi4.geometry(g)) for g in nuc_pos_geom]
-    nuc_neg_basis = [psi4.core.BasisSet.build(psi4.geometry(g)) for g in nuc_neg_geom]
-    # Magnetic field displacements do not change the geometry, so the displaced
-    # BasisSet is identical to the reference.
-    mag_pos_basis = [basis] * 3
-    mag_neg_basis = [basis] * 3
-
-    # Build AAT contraction object (consumes BasisSets during init, stores only
-    # numpy arrays on self — making the object picklable for the second pool).
-    AATs = AAT(parameters, wfn, C, basis, T_list,
-               nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-               mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T,
-               nuc_pert_strength, mag_pert_strength)
-
-    # Dispatch tensor contractions to a second spawned pool.
-    lab = [[a, b, normalization] for a in range(3 * natom) for b in range(3)]
-
-    method = parameters['method']
-    with ctx.Pool(processes=num_processes, initializer=_psi4_worker_init) as pool:
-        if method in _SPATIAL_METHODS:
-            I = pool.starmap(AATs.compute_spatial_aats, lab)
-        elif method in _SO_METHODS:
-            I = pool.starmap(AATs.compute_SO_aats, lab)
-        else:
-            raise ValueError(
-                f"Unknown method '{method}' for parallel AAT computation. "
-                f"Spatial: {sorted(_SPATIAL_METHODS)}, SO: {sorted(_SO_METHODS)}"
-            )
-
-    I = np.reshape(np.array(I), (3 * natom, 3))
-    print(I, "\n")
-    return I
-
-
-def compute_parallel_vg_apt(parameters, nuc_pert_strength, mom_pert_strength,
-                              normalization='full', num_processes=4):
-    """Compute finite-difference VG APTs with all displaced-geometry SCFs parallelized.
-
-    All 2*(3N) nuclear and 6 vector-potential displacement SCFs are dispatched
-    simultaneously to spawned workers; each worker rebuilds the unperturbed
-    BasisSet internally (cheap — no SCF) and returns only picklable objects
-    (numpy arrays and a geometry string).  The main process reconstructs the
-    displaced BasisSet objects before building the VG APT contraction object.
-    The subsequent tensor contractions also run in a spawned pool.
-
-    Parameters
-    ----------
-    parameters : dict
-        Calculation parameters.  Must include ``'F_mom': [0.0, 0.0, 0.0]`` or
-        it will be inserted with that default before dispatching workers.
-    nuc_pert_strength : float
-        Step size for nuclear coordinate displacements (Bohr).
-    mom_pert_strength : float
-        Step size for vector potential (momentum) field perturbations (a.u.).
-    normalization : str, optional
-        Normalization convention passed to the VG APT compute functions.
-    num_processes : int, optional
-        Number of worker processes for each multiprocessing pool (default 4).
-
-    Returns
-    -------
-    P : ndarray, shape (3*natom, 3)
-        Velocity-gauge atomic polar tensor array.
-    """
-    parameters.setdefault('F_mom', [0.0, 0.0, 0.0])
+    parameters.setdefault(perturbation.field_key, [0.0, 0.0, 0.0])
 
     E_list, T_list, C, basis = energy(parameters)
     print("Total Energy: ", total_energy(E_list))
@@ -440,63 +278,54 @@ def compute_parallel_vg_apt(parameters, nuc_pert_strength, mom_pert_strength,
     natom = H.molecule.natom()
     n = 3 * natom
     ref_geom_str = parameters['geom']
+    key = perturbation.field_key
 
-    # Enumerate all 2n + 6 displacement jobs.
-    # Job order: nuc_pos[0..n-1], nuc_neg[0..n-1], mom_pos[0..2], mom_neg[0..2].
+    # Job order: nuc_pos[0..n-1], nuc_neg[0..n-1], field_pos[0..2], field_neg[0..2].
     jobs = (
-        [(parameters, ref_geom_str, C, 'nuc', alpha, +1, nuc_pert_strength) for alpha in range(n)] +
-        [(parameters, ref_geom_str, C, 'nuc', alpha, -1, nuc_pert_strength) for alpha in range(n)] +
-        [(parameters, ref_geom_str, C, 'mom', beta,  +1, mom_pert_strength) for beta  in range(3)] +
-        [(parameters, ref_geom_str, C, 'mom', beta,  -1, mom_pert_strength) for beta  in range(3)]
+        [(parameters, key, ref_geom_str, C, 'nuc', alpha, +1, nuc_pert_strength) for alpha in range(n)] +
+        [(parameters, key, ref_geom_str, C, 'nuc', alpha, -1, nuc_pert_strength) for alpha in range(n)] +
+        [(parameters, key, ref_geom_str, C, 'field', beta, +1, field_pert_strength) for beta in range(3)] +
+        [(parameters, key, ref_geom_str, C, 'field', beta, -1, field_pert_strength) for beta in range(3)]
     )
 
     ctx = mp.get_context('spawn')
     with ctx.Pool(processes=num_processes, initializer=_psi4_worker_init) as pool:
-        disp_results = pool.starmap(_vg_apt_displacement_worker, jobs)
+        disp_results = pool.starmap(_displacement_worker, jobs)
 
-    # Unpack results by job-order slice.
-    nuc_pos_C    = [disp_results[alpha][0]          for alpha in range(n)]
-    nuc_pos_T    = [disp_results[alpha][1]          for alpha in range(n)]
-    nuc_pos_geom = [disp_results[alpha][2]          for alpha in range(n)]
-    nuc_neg_C    = [disp_results[n + alpha][0]      for alpha in range(n)]
-    nuc_neg_T    = [disp_results[n + alpha][1]      for alpha in range(n)]
-    nuc_neg_geom = [disp_results[n + alpha][2]      for alpha in range(n)]
-    mom_pos_C    = [disp_results[2*n + beta][0]     for beta  in range(3)]
-    mom_pos_T    = [disp_results[2*n + beta][1]     for beta  in range(3)]
-    mom_neg_C    = [disp_results[2*n + 3 + beta][0] for beta  in range(3)]
-    mom_neg_T    = [disp_results[2*n + 3 + beta][1] for beta  in range(3)]
-
-    # Reconstruct displaced BasisSet objects from geometry strings.
+    # Rebuild the displaced BasisSet objects from the geometry strings (no SCF). A field does not move the nuclei, so
+    # the field-perturbed basis is the reference one.
     psi4.core.clean_options()
     psi4.set_options({'basis': parameters['basis']})
     psi4.set_options({'freeze_core': parameters['freeze_core']})
-    nuc_pos_basis = [psi4.core.BasisSet.build(psi4.geometry(g)) for g in nuc_pos_geom]
-    nuc_neg_basis = [psi4.core.BasisSet.build(psi4.geometry(g)) for g in nuc_neg_geom]
-    # Momentum field displacements do not change the geometry.
-    mom_pos_basis = [basis] * 3
-    mom_neg_basis = [basis] * 3
+    nuc_pos, nuc_neg = disp_results[:n], disp_results[n:2*n]
+    field_pos, field_neg = disp_results[2*n:2*n + 3], disp_results[2*n + 3:]
+    displaced = DisplacedWavefunctions(
+        nuc_pos_C=[r[0] for r in nuc_pos], nuc_neg_C=[r[0] for r in nuc_neg],
+        nuc_pos_basis=[psi4.core.BasisSet.build(psi4.geometry(r[2])) for r in nuc_pos],
+        nuc_neg_basis=[psi4.core.BasisSet.build(psi4.geometry(r[2])) for r in nuc_neg],
+        nuc_pos_T=[r[1] for r in nuc_pos], nuc_neg_T=[r[1] for r in nuc_neg],
+        field_pos_C=[r[0] for r in field_pos], field_neg_C=[r[0] for r in field_neg],
+        field_pos_basis=[basis] * 3, field_neg_basis=[basis] * 3,
+        field_pos_T=[r[1] for r in field_pos], field_neg_T=[r[1] for r in field_neg],
+        nuc_pert_strength=nuc_pert_strength, field_pert_strength=field_pert_strength)
 
-    # Build VG APT contraction object (stores only numpy arrays on self).
-    VG_APTs = VG_APT(parameters, wfn, C, basis, T_list,
-                     nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-                     mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T,
-                     nuc_pert_strength, mom_pert_strength)
+    # The tensor object keeps only numpy arrays, so it pickles for the second pool.
+    tensor = FiniteDifferenceTensor(parameters, perturbation, wfn, C, basis, T_list, displaced)
 
-    # Dispatch tensor contractions to a second spawned pool.
-    lab = [[a, b, normalization] for a in range(3 * natom) for b in range(3)]
-
+    lab = [[a, b, normalization] for a in range(n) for b in range(3)]
     method = parameters['method']
     with ctx.Pool(processes=num_processes, initializer=_psi4_worker_init) as pool:
         if method in _SPATIAL_METHODS:
-            P = pool.starmap(VG_APTs.compute_spatial_vg_apts, lab)
+            elements = pool.starmap(tensor.compute_spatial_element, lab)
         elif method in _SO_METHODS:
-            P = pool.starmap(VG_APTs.compute_SO_vg_apts, lab)
+            elements = pool.starmap(tensor.compute_SO_element, lab)
         else:
             raise ValueError(
-                f"Unknown method '{method}' for parallel VG APT computation. "
+                f"Unknown method '{method}' for parallel {perturbation.name} computation. "
                 f"Spatial: {sorted(_SPATIAL_METHODS)}, SO: {sorted(_SO_METHODS)}"
             )
 
-    P = np.reshape(np.array(P), (3 * natom, 3))
-    print(P, "\n")
-    return P
+    electronic = np.reshape(np.real(np.array(elements)), (n, 3))
+    nuclear = tensor.compute_nuclear_term()
+    print(electronic, "\n")
+    return electronic, nuclear

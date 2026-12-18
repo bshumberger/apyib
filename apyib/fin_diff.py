@@ -1,5 +1,7 @@
 """Contains streamlined functions for finite difference procedures."""
 
+from dataclasses import dataclass
+
 import numpy as np
 import psi4
 import opt_einsum as oe
@@ -7,8 +9,47 @@ from apyib.energy import energy, phase_corrected_energy
 from apyib.utils import total_energy
 
 
+@dataclass
+class DisplacedWavefunctions:
+    """The wavefunctions at the displaced geometries and fields of a finite-difference atomic tensor.
+
+    Attributes
+    ----------
+    nuc_pos_C, nuc_neg_C : list of ndarray
+        MO coefficients at the +/- nuclear displacements, indexed by Cartesian coordinate 0 ... 3*natom-1.
+    nuc_pos_basis, nuc_neg_basis : list of psi4.core.BasisSet
+        Basis sets at the +/- nuclear displacements.
+    nuc_pos_T, nuc_neg_T : list
+        Amplitude lists at the +/- nuclear displacements.
+    field_pos_C, field_neg_C : list of ndarray
+        MO coefficients at the +/- field perturbations, indexed by field direction 0, 1, 2.
+    field_pos_basis, field_neg_basis : list of psi4.core.BasisSet
+        Basis sets at the +/- field perturbations (the reference basis: a field does not move the nuclei).
+    field_pos_T, field_neg_T : list
+        Amplitude lists at the +/- field perturbations.
+    nuc_pert_strength : float
+        Step size for the nuclear displacements (bohr).
+    field_pert_strength : float
+        Step size for the field perturbations (a.u.).
+    """
+    nuc_pos_C: list
+    nuc_neg_C: list
+    nuc_pos_basis: list
+    nuc_neg_basis: list
+    nuc_pos_T: list
+    nuc_neg_T: list
+    field_pos_C: list
+    field_neg_C: list
+    field_pos_basis: list
+    field_neg_basis: list
+    field_pos_T: list
+    field_neg_T: list
+    nuc_pert_strength: float
+    field_pert_strength: float
+
+
 class finite_difference(object):
-    """Finite difference driver for numerical Hessian, APT, and AAT computations."""
+    """Finite difference driver for numerical Hessians, APTs, and the displaced wavefunctions of AATs and VG APTs."""
 
     def __init__(self, parameters, unperturbed_basis, unperturbed_C):
         """Store reference geometry data needed for displaced-geometry calculations.
@@ -201,165 +242,54 @@ class finite_difference(object):
         # Central difference in nuclear coordinate gives the APT.
         return (pos_mu - neg_mu) / (2 * h_nuc)
 
-    def compute_AAT(self, nuc_pert_strength, mag_pert_strength):
-        """Compute displaced wavefunctions for AAT finite-difference evaluation.
+    def compute_displaced_wavefunctions(self, perturbation, nuc_pert_strength, field_pert_strength):
+        """Compute the displaced wavefunctions for a finite-difference atomic tensor.
 
         Parameters
         ----------
+        perturbation : FieldPerturbation
+            The field paired with the nuclear displacements (perturbations.MAGNETIC_FIELD for AATs,
+            perturbations.VECTOR_POTENTIAL for VG APTs).
         nuc_pert_strength : float
-            Step size for nuclear coordinate displacements (Bohr).
-        mag_pert_strength : float
-            Step size for magnetic field perturbations (a.u.).
+            Step size for nuclear coordinate displacements (bohr).
+        field_pert_strength : float
+            Step size for the field perturbations (a.u.).
 
         Returns
         -------
-        Twelve lists of displaced MO coefficients, amplitude lists, and basis sets
-        (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-        mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T).
+        DisplacedWavefunctions
+            Phase-corrected MO coefficients, amplitude lists, and basis sets at every +/- nuclear displacement and
+            +/- field perturbation, with the two step sizes.
         """
-        # AAT via mixed nuclear/magnetic central difference:
-        #   I[alpha, beta] = Im{ d<Psi|d/dB_beta|Psi> / dR_alpha }
-        # The displaced wavefunctions (C, T amplitudes, basis) are collected
-        # here so that the AAT tensor contractions in aats.py can be
-        # parallelized over (alpha, beta) pairs (see parallel.py).
-        # phase_corrected_energy aligns MO phase across displaced geometries.
+        # phase_corrected_energy aligns the MO phases of each displaced wavefunction with the reference.
         n = 3 * self.natom
-        nuc_pos_C = [None] * n       # MO coefficients at +R_alpha
-        nuc_neg_C = [None] * n       # MO coefficients at -R_alpha
-        nuc_pos_basis = [None] * n   # Psi4 BasisSet at +R_alpha
-        nuc_neg_basis = [None] * n   # Psi4 BasisSet at -R_alpha
-        nuc_pos_T = [None] * n       # CI/MP2 amplitudes at +R_alpha
-        nuc_neg_T = [None] * n       # CI/MP2 amplitudes at -R_alpha
-        mag_pos_C = [None] * 3       # MO coefficients at +B_beta
-        mag_neg_C = [None] * 3       # MO coefficients at -B_beta
-        mag_pos_basis = [None] * 3
-        mag_neg_basis = [None] * 3
-        mag_pos_T = [None] * 3
-        mag_neg_T = [None] * 3
+        nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T = ([None] * n for _ in range(6))
+        field_pos_C, field_neg_C, field_pos_basis, field_neg_basis, field_pos_T, field_neg_T = ([None] * 3 for _ in range(6))
 
-        for alpha in range(n):
-            pert_geom = np.copy(self.geom)
-            pert_geom[alpha // 3][alpha % 3] += nuc_pert_strength
-            self.molecule.set_geometry(psi4.core.Matrix.from_array(pert_geom))
-            self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
-            _, T_list, C, basis = phase_corrected_energy(
-                self.parameters, self.unperturbed_basis, self.unperturbed_C)
-            nuc_pos_C[alpha] = C
-            nuc_pos_T[alpha] = T_list
-            nuc_pos_basis[alpha] = basis
-            self.molecule.set_geometry(psi4.core.Matrix.from_array(self.geom))
-            self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
+        for sign, C_list, T_list_list, basis_list in [(+1, nuc_pos_C, nuc_pos_T, nuc_pos_basis),
+                                                      (-1, nuc_neg_C, nuc_neg_T, nuc_neg_basis)]:
+            for alpha in range(n):
+                pert_geom = np.copy(self.geom)
+                pert_geom[alpha // 3][alpha % 3] += sign * nuc_pert_strength
+                self.molecule.set_geometry(psi4.core.Matrix.from_array(pert_geom))
+                self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
+                _, T_list, C, basis = phase_corrected_energy(self.parameters, self.unperturbed_basis, self.unperturbed_C)
+                C_list[alpha], T_list_list[alpha], basis_list[alpha] = C, T_list, basis
+                self.molecule.set_geometry(psi4.core.Matrix.from_array(self.geom))
+                self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
 
-        for alpha in range(n):
-            pert_geom = np.copy(self.geom)
-            pert_geom[alpha // 3][alpha % 3] -= nuc_pert_strength
-            self.molecule.set_geometry(psi4.core.Matrix.from_array(pert_geom))
-            self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
-            _, T_list, C, basis = phase_corrected_energy(
-                self.parameters, self.unperturbed_basis, self.unperturbed_C)
-            nuc_neg_C[alpha] = C
-            nuc_neg_T[alpha] = T_list
-            nuc_neg_basis[alpha] = basis
-            self.molecule.set_geometry(psi4.core.Matrix.from_array(self.geom))
-            self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
+        field = self.parameters[perturbation.field_key]
+        for sign, C_list, T_list_list, basis_list in [(+1, field_pos_C, field_pos_T, field_pos_basis),
+                                                      (-1, field_neg_C, field_neg_T, field_neg_basis)]:
+            for beta in range(3):
+                field[beta] += sign * field_pert_strength
+                _, T_list, C, basis = phase_corrected_energy(self.parameters, self.unperturbed_basis, self.unperturbed_C)
+                C_list[beta], T_list_list[beta], basis_list[beta] = C, T_list, basis
+                field[beta] -= sign * field_pert_strength
 
-        for beta in range(3):
-            self.parameters['F_mag'][beta] += mag_pert_strength
-            _, T_list, C, basis = phase_corrected_energy(
-                self.parameters, self.unperturbed_basis, self.unperturbed_C)
-            mag_pos_C[beta] = C
-            mag_pos_T[beta] = T_list
-            mag_pos_basis[beta] = basis
-            self.parameters['F_mag'][beta] -= mag_pert_strength
-
-        for beta in range(3):
-            self.parameters['F_mag'][beta] -= mag_pert_strength
-            _, T_list, C, basis = phase_corrected_energy(
-                self.parameters, self.unperturbed_basis, self.unperturbed_C)
-            mag_neg_C[beta] = C
-            mag_neg_T[beta] = T_list
-            mag_neg_basis[beta] = basis
-            self.parameters['F_mag'][beta] += mag_pert_strength
-
-        return (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-                mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T)
-
-    def compute_VG_APT(self, nuc_pert_strength, mom_pert_strength):
-        """Compute displaced wavefunctions for VG APT finite-difference evaluation.
-
-        Parameters
-        ----------
-        nuc_pert_strength : float
-            Step size for nuclear coordinate displacements (Bohr).
-        mom_pert_strength : float
-            Step size for vector potential (momentum) field perturbations (a.u.).
-
-        Returns
-        -------
-        Twelve lists of displaced MO coefficients, amplitude lists, and basis sets
-        (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-        mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T).
-        """
-        n = 3 * self.natom
-        nuc_pos_C = [None] * n
-        nuc_neg_C = [None] * n
-        nuc_pos_basis = [None] * n
-        nuc_neg_basis = [None] * n
-        nuc_pos_T = [None] * n
-        nuc_neg_T = [None] * n
-        mom_pos_C = [None] * 3
-        mom_neg_C = [None] * 3
-        mom_pos_basis = [None] * 3
-        mom_neg_basis = [None] * 3
-        mom_pos_T = [None] * 3
-        mom_neg_T = [None] * 3
-
-        for alpha in range(n):
-            pert_geom = np.copy(self.geom)
-            pert_geom[alpha // 3][alpha % 3] += nuc_pert_strength
-            self.molecule.set_geometry(psi4.core.Matrix.from_array(pert_geom))
-            self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
-            _, T_list, C, basis = phase_corrected_energy(
-                self.parameters, self.unperturbed_basis, self.unperturbed_C)
-            nuc_pos_C[alpha] = C
-            nuc_pos_T[alpha] = T_list
-            nuc_pos_basis[alpha] = basis
-            self.molecule.set_geometry(psi4.core.Matrix.from_array(self.geom))
-            self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
-
-        for alpha in range(n):
-            pert_geom = np.copy(self.geom)
-            pert_geom[alpha // 3][alpha % 3] -= nuc_pert_strength
-            self.molecule.set_geometry(psi4.core.Matrix.from_array(pert_geom))
-            self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
-            _, T_list, C, basis = phase_corrected_energy(
-                self.parameters, self.unperturbed_basis, self.unperturbed_C)
-            nuc_neg_C[alpha] = C
-            nuc_neg_T[alpha] = T_list
-            nuc_neg_basis[alpha] = basis
-            self.molecule.set_geometry(psi4.core.Matrix.from_array(self.geom))
-            self.parameters['geom'] = self.molecule.create_psi4_string_from_molecule()
-
-        for beta in range(3):
-            self.parameters['F_mom'][beta] += mom_pert_strength
-            _, T_list, C, basis = phase_corrected_energy(
-                self.parameters, self.unperturbed_basis, self.unperturbed_C)
-            mom_pos_C[beta] = C
-            mom_pos_T[beta] = T_list
-            mom_pos_basis[beta] = basis
-            self.parameters['F_mom'][beta] -= mom_pert_strength
-
-        for beta in range(3):
-            self.parameters['F_mom'][beta] -= mom_pert_strength
-            _, T_list, C, basis = phase_corrected_energy(
-                self.parameters, self.unperturbed_basis, self.unperturbed_C)
-            mom_neg_C[beta] = C
-            mom_neg_T[beta] = T_list
-            mom_neg_basis[beta] = basis
-            self.parameters['F_mom'][beta] += mom_pert_strength
-
-        return (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-                mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T)
+        return DisplacedWavefunctions(nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
+                                      field_pos_C, field_neg_C, field_pos_basis, field_neg_basis, field_pos_T, field_neg_T,
+                                      nuc_pert_strength, field_pert_strength)
 
     def compute_Nuclear_Gradient(self, nuc_pert_strength):
         """Compute the nuclear energy gradient by central finite difference.
