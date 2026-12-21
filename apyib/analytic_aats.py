@@ -5,6 +5,7 @@ import psi4
 import gc
 import opt_einsum as oe
 from apyib.analytic_base import AnalyticDerivative
+from apyib.perturbations import ORBITAL_RESPONSE
 from apyib.mp2_wfn import mp2_wfn
 from apyib.ci_wfn import ci_wfn
 from apyib.utils import solve_general_DIIS
@@ -35,12 +36,12 @@ class analytic_derivative(AnalyticDerivative):
         C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
         h, ERI, F, mints = m.h, m.ERI, m.F, m.mints
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         npert_nuc = 3 * natom
-        B_nuc = np.zeros((nv * no, npert_nuc))
         S_nuc = np.zeros((npert_nuc, nbf, nbf))
-        h_dep_nuc = np.zeros((npert_nuc, nbf, nbf))
+        F_alpha_nuc = np.zeros((npert_nuc, nbf, nbf))
         half_S = []
 
         for N1 in atoms:
@@ -62,32 +63,24 @@ class analytic_derivative(AnalyticDerivative):
                 F_d1 = h_d1 + oe.contract('piqi->pq', 2 * ERI_d1[a][:, o, :, o] - ERI_d1[a].swapaxes(2, 3)[:, o, :, o])
 
                 k = 3 * N1 + a
-                B_nuc[:, k] = (-F_d1[v, o]
-                                + oe.contract('ai,ii->ai', S_d1[a][v, o], F[o, o])
-                                + 0.5 * oe.contract('mn,amin->ai', S_d1[a][o, o], A.swapaxes(1, 2)[v, o, o, o])
-                                ).reshape(nv * no)
                 S_nuc[k] = S_d1[a]
-                h_dep_nuc[k] = F_d1
+                F_alpha_nuc[k] = F_d1
                 half_S.append(half_S_d1[a])
 
-        # Nuclear CPHF: real perturbation, ov_sign=-1, dep_sign=+1.
-        U_R = self._solve_cphf(G, A, B_nuc, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=-1, S_all=S_nuc, h_dep_all=h_dep_nuc, dep_sign=+1)
+        U_R = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
 
-        A_mag, G_mag = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_H = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mag'])
+        A_mag = kernel_H.A
 
         mu_mag_AO = mints.ao_angular_momentum()
-        B_mag = np.zeros((nv * no, 3))
-        h_dep_mag = np.zeros((3, nbf, nbf))
+        F_alpha_mag = np.zeros((3, nbf, nbf))
         for a in range(3):
             mu_mag_AO[a] = -0.5 * mu_mag_AO[a].np
             mu_mag = oe.contract('mp,mn,nq->pq', np.conjugate(C), mu_mag_AO[a], C)
-            B_mag[:, a] = mu_mag[v, o].reshape(nv * no)
-            h_dep_mag[a] = mu_mag
+            # Im dH/dB = +L/2 = -mu_mag, since hamiltonian.py adds -B . mu_mag with mu_mag = -(i/2) L.
+            F_alpha_mag[a] = -mu_mag
 
-        # Magnetic CPHF: imaginary perturbation, ov_sign=+1, dep_sign=-1.
-        U_H = self._solve_cphf(G_mag, A_mag, B_mag, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=+1, h_dep_all=h_dep_mag, dep_sign=-1)
+        U_H = self._solve_cphf(m, kernel_H, F_alpha_mag, orbitals=orbitals)
 
         AAT_HF = np.zeros((natom * 3, 3))
         for lambda_alpha in range(3 * natom):
@@ -142,26 +135,24 @@ class analytic_derivative(AnalyticDerivative):
         # ------------------------------------------------------------------ #
         # Magnetic CPHF: vectorized over 3 field directions.                 #
         # ------------------------------------------------------------------ #
-        A_mag, G_mag = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_H = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mag'])
+        A_mag = kernel_H.A
 
         mu_mag_AO = mints.ao_angular_momentum()
-        B_mag = np.zeros((nv * no, 3))
-        h_dep_mag = np.zeros((3, nbf, nbf))
+        F_alpha_mag = np.zeros((3, nbf, nbf))
         for b in range(3):
             mu_mag_AO[b] = -0.5 * mu_mag_AO[b].np
             mu_mag = oe.contract('mp,mn,nq->pq', C, mu_mag_AO[b], C)
-            B_mag[:, b] = mu_mag[v, o].reshape(nv * no)
-            h_dep_mag[b] = mu_mag
+            # Im dH/dB = +L/2 = -mu_mag, since hamiltonian.py adds -B . mu_mag with mu_mag = -(i/2) L.
+            F_alpha_mag[b] = -mu_mag
 
-        # Magnetic CPHF: imaginary perturbation, ov_sign=+1, dep_sign=-1.
-        U_H = self._solve_cphf(G_mag, A_mag, B_mag, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=+1, h_dep_all=h_dep_mag, dep_sign=-1)
+        U_H = self._solve_cphf(m, kernel_H, F_alpha_mag, orbitals=orbitals)
 
         # Post-CPHF magnetic processing: df_dH, dERI_dH, dt2_dH per direction.
         dT2_dH = []
         for b in range(3):
             U_h = U_H[b]
-            h_core = h_dep_mag[b]
+            h_core = -F_alpha_mag[b]  # mu_mag
 
             # Derivative of the MO Fock matrix w.r.t. the magnetic field, occ-occ
             # and virt-virt blocks: perturbation operator + orbital-energy-weighted
@@ -199,12 +190,12 @@ class analytic_derivative(AnalyticDerivative):
         # ------------------------------------------------------------------ #
         # Nuclear CPHF: vectorized over all 3*natom displacements.           #
         # ------------------------------------------------------------------ #
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         npert_nuc = 3 * natom
-        B_nuc = np.zeros((nv * no, npert_nuc))
         S_nuc = np.zeros((npert_nuc, nbf, nbf))
-        h_dep_nuc = np.zeros((npert_nuc, nbf, nbf))
+        F_alpha_nuc = np.zeros((npert_nuc, nbf, nbf))
         h_core_nuc = []
         ERI_core_nuc = []
         half_S = []
@@ -230,26 +221,20 @@ class analytic_derivative(AnalyticDerivative):
                 F_core = h_core + oe.contract('piqi->pq', 2 * ERI_core[a][:, o, :, o] - ERI_core[a].swapaxes(2, 3)[:, o, :, o])
 
                 k = 3 * N1 + a
-                B_nuc[:, k] = (-F_core[v, o]
-                                + oe.contract('ai,ii->ai', S_core[a][v, o], F[o, o])
-                                + 0.5 * oe.contract('mn,amin->ai', S_core[a][o, o], A.swapaxes(1, 2)[v, o, o, o])
-                                ).reshape(nv * no)
                 S_nuc[k] = S_core[a]
-                h_dep_nuc[k] = F_core
+                F_alpha_nuc[k] = F_core
                 h_core_nuc.append(h_core)
                 ERI_core_nuc.append(ERI_core[a])
                 half_S.append(half_S_core[a])
 
-        # Nuclear CPHF: real perturbation, ov_sign=-1, dep_sign=+1.
-        U_R_list = self._solve_cphf(G, A, B_nuc, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                     ov_sign=-1, S_all=S_nuc, h_dep_all=h_dep_nuc, dep_sign=+1)
+        U_R_list = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
 
         # Post-CPHF nuclear processing: df_dR, dERI_dR, dt2_dR, AAT contractions.
         for N1 in atoms:
             for a in range(3):
                 k = 3 * N1 + a
                 U_R = U_R_list[k]
-                F_core = h_dep_nuc[k]
+                F_core = F_alpha_nuc[k]
                 S_core_a = S_nuc[k]
                 ERI_core_a = ERI_core_nuc[k]
                 half_S_core_a = half_S[k]
@@ -447,25 +432,23 @@ class analytic_derivative(AnalyticDerivative):
         D_pqrs[o_,o_,o_,v_] -= 2 * oe.contract('kb,ijba->ijka', np.conjugate(t1_n), 2*t2_n - t2_n.swapaxes(2,3))
         D_pqrs = D_pqrs[t_,t_,t_,t_]
 
-        A_mag, G_mag = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_H = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mag'])
+        A_mag = kernel_H.A
 
         # Collect magnetic B vectors and perturbation operators for vectorized CPHF solve.
         mu_mag_AO = mints.ao_angular_momentum()
-        B_mag = np.zeros((nv * no, 3))
-        h_dep_mag = np.zeros((3, nbf, nbf))
+        F_alpha_mag = np.zeros((3, nbf, nbf))
         for a in range(3):
             mu_mag_AO[a] = -0.5 * mu_mag_AO[a].np
             mu_mag = oe.contract('mp,mn,nq->pq', np.conjugate(C), mu_mag_AO[a], C)
-            B_mag[:, a] = mu_mag[v, o].reshape(nv * no)
-            h_dep_mag[a] = mu_mag
+            # Im dH/dB = +L/2 = -mu_mag, since hamiltonian.py adds -B . mu_mag with mu_mag = -(i/2) L.
+            F_alpha_mag[a] = -mu_mag
 
-        # Vectorized magnetic CPHF solve (all 3 directions at once).
-        U_H = self._solve_cphf(G_mag, A_mag, B_mag, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=+1, h_dep_all=h_dep_mag, dep_sign=-1)
+        U_H = self._solve_cphf(m, kernel_H, F_alpha_mag, orbitals=orbitals)
 
         # Per-direction DIIS post-processing for magnetic amplitude derivatives.
         for a in range(3):
-            h_core = h_dep_mag[a]
+            h_core = -F_alpha_mag[a]  # mu_mag
             U_h = U_H[a]
 
             # Computing the gradient of the Fock matrix with respect to a magnetic field.
@@ -647,13 +630,13 @@ class analytic_derivative(AnalyticDerivative):
             dT2_dH.append(dt2_dH)
 
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         # First pass: collect nuclear perturbation integrals and B vectors.
         npert_nuc = 3 * natom
-        B_nuc = np.zeros((nv * no, npert_nuc))
         S_nuc = np.zeros((npert_nuc, nbf, nbf))
-        h_dep_nuc = np.zeros((npert_nuc, nbf, nbf))
+        F_alpha_nuc = np.zeros((npert_nuc, nbf, nbf))
         h_core_store = []
         ERI_core_store = []
         half_S_core_store = []
@@ -677,20 +660,14 @@ class analytic_derivative(AnalyticDerivative):
                 h_core = T_core[a] + V_core[a]
                 F_core = h_core + oe.contract('piqi->pq', 2 * ERI_arr[a][:,o,:,o] - ERI_arr[a].swapaxes(2,3)[:,o,:,o])
 
-                B_nuc[:, k] = (-F_core[v,o]
-                               + oe.contract('ai,ii->ai', S_arr[a][v,o], F[o,o])
-                               + 0.5 * oe.contract('mn,amin->ai', S_arr[a][o,o], A.swapaxes(1,2)[v,o,o,o])
-                               ).reshape(nv * no)
                 S_nuc[k] = S_arr[a]
-                h_dep_nuc[k] = F_core
+                F_alpha_nuc[k] = F_core
 
                 h_core_store.append(h_core)
                 ERI_core_store.append(ERI_arr[a].copy())
                 half_S_core_store.append(half_S_arr[a])
 
-        # Vectorized nuclear CPHF solve (all 3*natom directions at once).
-        U_R_list = self._solve_cphf(G, A, B_nuc, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                     ov_sign=-1, S_all=S_nuc, h_dep_all=h_dep_nuc, dep_sign=+1)
+        U_R_list = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
 
         # Second pass: DIIS for amplitude derivatives and AAT contractions.
         for N1 in atoms:
@@ -698,7 +675,7 @@ class analytic_derivative(AnalyticDerivative):
                 k = 3 * N1 + a
                 U_R = U_R_list[k]
                 h_core = h_core_store[k]
-                F_core = h_dep_nuc[k]
+                F_core = F_alpha_nuc[k]
                 S_core_a = S_nuc[k]
                 ERI_core_a = ERI_core_store[k]
                 half_S_core_a = half_S_core_store[k]
@@ -1143,7 +1120,8 @@ class analytic_derivative(AnalyticDerivative):
         D_pqrs[v_,v_,o_,o_] += np.conjugate(2*t2_n.swapaxes(0,2).swapaxes(1,3) - t2_n.swapaxes(2,3).swapaxes(0,2).swapaxes(1,3)) * t0_n
         D_pqrs = D_pqrs[t_,t_,t_,t_]
 
-        A_mag, G_mag = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_H = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mag'])
+        A_mag = kernel_H.A
 
         # Get the magnetic dipole AO integrals and transform into the MO basis.
         mu_mag_AO = mints.ao_angular_momentum()
@@ -1154,33 +1132,8 @@ class analytic_derivative(AnalyticDerivative):
             # Computing skeleton (core) first derivative integrals.
             h_core = mu_mag
 
-            # Compute the perturbation-dependent B matrix for the CPHF coefficients with respect to a magnetic field.
-            B = h_core[v,o]
-
-            # Solve for the independent-pairs of the CPHF U-coefficient matrix with respect to a magnetic field.
-            U_h = np.zeros((nbf,nbf))
-            U_h[v,o] += (G_mag @ B.reshape((nv*no))).reshape(nv,no)
-            U_h[o,v] += U_h[v,o].T
-
-            # Solve for the dependent-pairs of the CPHF U-coefficient matrix with respect to a magnetic field.
-            if self.parameters['freeze_core'] == True or orbitals == 'canonical':
-                D = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1,1)) + np.eye(no)
-                B = - h_core[o,o].copy() + oe.contract('em,iejm->ij', U_h[v,o], A_mag.swapaxes(1,2)[o,v,o,o])
-                U_h[o,o] += B/D
-
-                D = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1,1)) + np.eye(nv)
-                B = - h_core[v,v].copy() + oe.contract('em,aebm->ab', U_h[v,o], A_mag.swapaxes(1,2)[v,v,v,o])
-                U_h[v,v] += B/D
-
-                for j in range(no):
-                    U_h[j,j] = 0
-                for c in range(no,nbf):
-                    U_h[c,c] = 0
-
-            if orbitals == 'non-canonical':
-                U_h[f_,f_] = 0
-                U_h[o_,o_] = 0
-                U_h[v_,v_] = 0
+            # Im dH/dB = +L/2 = -mu_mag, since hamiltonian.py adds -B . mu_mag with mu_mag = -(i/2) L.
+            U_h = self._solve_cphf(m, kernel_H, [-mu_mag], orbitals=orbitals)[0]
 
             # Computing the gradient of the Fock matrix with respect to a magnetic field.
             df_dH = np.zeros((nbf,nbf))
@@ -1316,7 +1269,8 @@ class analytic_derivative(AnalyticDerivative):
         #del df_dH; del h_core; del B; del U_h; del A_mag; del G_mag
         #gc.collect()
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         # Compute and store first derivative integrals.
         for N1 in atoms:
@@ -1345,33 +1299,7 @@ class analytic_derivative(AnalyticDerivative):
                 h_core = T_core[a] + V_core[a]
                 F_core = T_core[a] + V_core[a] + oe.contract('piqi->pq', 2 * ERI_core[a][:,o,:,o] - ERI_core[a].swapaxes(2,3)[:,o,:,o])
 
-                # Compute the perturbation-dependent B matrix for the CPHF coefficients.
-                B = -F_core[v,o] + oe.contract('ai,ii->ai', S_core[a][v,o], F[o,o]) + 0.5 * oe.contract('mn,amin->ai', S_core[a][o,o], A.swapaxes(1,2)[v,o,o,o])
-
-                # Solve for the independent-pairs of the CPHF U-coefficient matrix.
-                U_R = np.zeros((nbf,nbf))
-                U_R[v,o] += (G @ B.reshape((nv*no))).reshape(nv,no)
-                U_R[o,v] -= U_R[v,o].T + S_core[a][o,v]
-
-                # Solve for the dependent-pairs of the CPHF U-coefficient matrix.
-                if self.parameters['freeze_core'] == True or orbitals == 'canonical':
-                    D = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1,1)) + np.eye(no)
-                    B = F_core[o,o].copy() - oe.contract('ij,jj->ij', S_core[a][o,o], F[o,o]) + oe.contract('em,iejm->ij', U_R[v,o], A.swapaxes(1,2)[o,v,o,o]) - 0.5 * oe.contract('mn,imjn->ij', S_core[a][o,o], A.swapaxes(1,2)[o,o,o,o])
-                    U_R[o,o] += B/D
-
-                    D = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1,1)) + np.eye(nv)
-                    B = F_core[v,v].copy() - oe.contract('ab,bb->ab', S_core[a][v,v], F[v,v]) + oe.contract('em,aebm->ab', U_R[v,o], A.swapaxes(1,2)[v,v,v,o]) - 0.5 * oe.contract('mn,ambn->ab', S_core[a][o,o], A.swapaxes(1,2)[v,o,v,o])
-                    U_R[v,v] += B/D
-
-                    for j in range(no):
-                        U_R[j,j] = -0.5 * S_core[a][j,j]
-                    for c in range(no,nbf):
-                        U_R[c,c] = -0.5 * S_core[a][c,c]
-
-                if orbitals == 'non-canonical':
-                    U_R[f_,f_] = -0.5 * S_core[a][f_,f_]
-                    U_R[o_,o_] = -0.5 * S_core[a][o_,o_]
-                    U_R[v_,v_] = -0.5 * S_core[a][v_,v_]
+                U_R = self._solve_cphf(m, kernel_R, [F_core], [S_core[a]], orbitals)[0]
 
                 # Computing the gradient of the Fock matrix.
                 df_dR = np.zeros((nbf,nbf))
@@ -1602,7 +1530,7 @@ class analytic_derivative(AnalyticDerivative):
         U_R = [] 
         U_H = [] 
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
 
         # First derivative matrices.
         half_S = [] 
@@ -1634,40 +1562,13 @@ class analytic_derivative(AnalyticDerivative):
                 h_d1 = T_d1[a] + V_d1[a]
                 F_d1 = T_d1[a] + V_d1[a] + oe.contract('piqi->pq', 2 * ERI_d1[a][:,o,:,o] - ERI_d1[a].swapaxes(2,3)[:,o,:,o])
 
-                # Compute the perturbation-dependent B matrix for the CPHF coefficients.
-                B = -F_d1[v,o] + oe.contract('ai,ii->ai', S_d1[a][v,o], F[o,o]) + 0.5 * oe.contract('mn,amin->ai', S_d1[a][o,o], A.swapaxes(1,2)[v,o,o,o])
-
-                # Solve for the independent-pairs of the CPHF U-coefficient matrix.
-                U_d1 = np.zeros((nbf,nbf))
-                U_d1[v,o] += (G @ B.reshape((nv*no))).reshape(nv,no)
-                U_d1[o,v] -= U_d1[v,o].T + S_d1[a][o,v]
-
-                # Solve for the dependent-pairs of the CPHF U-coefficient matrix.
-                if self.parameters['freeze_core'] == True or orbitals == 'canonical':
-                    D = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1,1)) + np.eye(no)
-                    B = F_d1[o,o].copy() - oe.contract('ij,jj->ij', S_d1[a][o,o], F[o,o]) + oe.contract('em,iejm->ij', U_d1[v,o], A.swapaxes(1,2)[o,v,o,o]) - 0.5 * oe.contract('mn,imjn->ij', S_d1[a][o,o], A.swapaxes(1,2)[o,o,o,o])
-                    U_d1[o,o] += B/D
-
-                    D = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1,1)) + np.eye(nv)
-                    B = F_d1[v,v].copy() - oe.contract('ab,bb->ab', S_d1[a][v,v], F[v,v]) + oe.contract('em,aebm->ab', U_d1[v,o], A.swapaxes(1,2)[v,v,v,o]) - 0.5 * oe.contract('mn,ambn->ab', S_d1[a][o,o], A.swapaxes(1,2)[v,o,v,o])
-                    U_d1[v,v] += B/D
-
-                    for j in range(no):
-                        U_d1[j,j] = -0.5 * S_d1[a][j,j]
-                    for b in range(no,nbf):
-                        U_d1[b,b] = -0.5 * S_d1[a][b,b]
-
-                if orbitals == 'non-canonical':
-                    U_d1[f_,f_] = -0.5 * S_d1[a][f_,f_]
-                    U_d1[o_,o_] = -0.5 * S_d1[a][o_,o_]
-                    U_d1[v_,v_] = -0.5 * S_d1[a][v_,v_]
+                U_d1 = self._solve_cphf(m, kernel_R, [F_d1], [S_d1[a]], orbitals)[0]
 
                 # Appending to lists.
                 half_S.append(half_S_d1[a])
                 U_R.append(U_d1)
 
-        ###
-        A_mag, G_mag = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_H = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mag'])
 
         # Get the angular momentum and nabla AO integrals.
         L_psi4 = [mints.ao_angular_momentum()[i].np for i in range(3)]
@@ -1700,32 +1601,8 @@ class analytic_derivative(AnalyticDerivative):
                 mu_mag_shifted = -0.5 * L_shifted
                 mu_mag = oe.contract('mp,mn,nq->pq', np.conjugate(C), mu_mag_shifted, C)
 
-                # Compute the perturbation-dependent B matrix.
-                B = mu_mag[v, o]
-
-                # Solve the CPHF.
-                U_d1 = np.zeros((nbf, nbf))
-                U_d1[v, o] += (G_mag @ B.reshape((nv * no))).reshape(nv, no)
-                U_d1[o, v] += U_d1[v, o].T
-
-                if self.parameters['freeze_core'] == True or orbitals == 'canonical':
-                    D = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1,1)) + np.eye(no)
-                    B_oo = -mu_mag[o,o].copy() + oe.contract('em,iejm->ij', U_d1[v,o], A_mag.swapaxes(1,2)[o,v,o,o])
-                    U_d1[o,o] += B_oo / D
-
-                    D = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1,1)) + np.eye(nv)
-                    B_vv = -mu_mag[v,v].copy() + oe.contract('em,aebm->ab', U_d1[v,o], A_mag.swapaxes(1,2)[v,v,v,o])
-                    U_d1[v,v] += B_vv / D
-
-                    for j in range(no):
-                        U_d1[j, j] = 0
-                    for b in range(no, nbf):
-                        U_d1[b, b] = 0
-
-                if orbitals == 'non-canonical':
-                    U_d1[f_, f_] = 0
-                    U_d1[o_, o_] = 0
-                    U_d1[v_, v_] = 0
+                # Im dH/dB = +L/2 = -mu_mag, since hamiltonian.py adds -B . mu_mag with mu_mag = -(i/2) L.
+                U_d1 = self._solve_cphf(m, kernel_H, [-mu_mag], orbitals=orbitals)[0]
 
                 U_H_A.append(U_d1)
             U_H.append(U_H_A)

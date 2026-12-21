@@ -2,6 +2,58 @@
 
 Current status and open items. Newest first; dates absolute.
 
+## 2026-12-21 -- Stage two: analytic consolidation (branch `analytic-cphf`, from `consolidate-fd-tensors`)
+
+Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors PR merges.
+
+### Decisions (user, 2026-12-21)
+
+- AAT and VG APT routines become one routine per method, mirroring the finite difference:
+  `AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals, gauge)`, returning electronic and
+  nuclear parts separately (no nuclear term added inside, no electronic-only returns). `vcd.py` follows.
+- Gauge is an option: `gauge='common-origin'` or `'distributed-origin'` (raises where it has no meaning, e.g. VG APT).
+- CPHF character comes from a perturbation table in the style of `PERTURBED_PARAMETERS`: whether the perturbation is
+  imaginary and whether it is basis dependent. No sign arguments at call sites. Every routine uses the shared solver
+  (CID and the RHF DO AAT currently solve inline).
+- Basis dependence is a flag, not a fixed property: a magnetic field with GIAOs (field-dependent orbitals) keeps the
+  skeleton S/ERI-derivative terms, the common-gauge form drops them. Psi4 has no GIAO integrals, so that case raises
+  until the integrals exist; the code must stay general enough for it.
+- The general CPHF also covers the electric field and the phase-space nuclear momentum (analytic phase-space AATs).
+- Hessians: measure time and memory of `compute_RHF_Hessian` and `compute_RHF_Hessian_opt`. Keep both only if each wins
+  at something, renamed `compute_RHF_Hessian_time_optimized` / `compute_RHF_Hessian_memory_optimized`; otherwise drop
+  the slower one.
+- The attic is not touched.
+
+### Stages
+
+- [x] A. Perturbation table (imaginary, basis_dependent) and the general solver from the master CPHF equation
+      (`~/Documents/Notes/general_hessian/general_hessian_theory.tex`, eq:cphf_general and its real/imaginary
+      specializations); every solve moved onto it; oracle: tensors unchanged. Done 2026-12-21, uncommitted.
+      Found along the way (not fixed, for the user):
+      - The LG electric field and the vector potential feed CPHF the negative of dH/d alpha (hamiltonian.py:
+        dH/dE = -mu, Im dH/dA = -nabla); the tensor contractions compensate (e.g. `-2 * APT_HF`). Sign cleanup, B/C.
+      - `compute_RHF_Hessian_opt` crashes with frozen core (its ERI covers active orbitals only, F shape 7 vs 6 on
+        H2O/STO-3G). Untested; relevant to stage G.
+- [ ] TO-DO (2026-12-21): `freq.py:232` still tests `if PS == None:`, a name removed in d7453e0 (left behind when the
+      first branch became `if momentum_Hessian is not None:`). Every Born-Oppenheimer call to
+      `compute_freq_from_input` raises NameError. Fix: `if momentum_Hessian is None:` plus a test (none calls
+      `compute_freq_from_input` today). Found running the phase-space VCD comparison.
+- Phase-space VCD comparison (2026-12-21), saved in `~/Documents/Projects/phase_space_VCD/analytic_ps_aat/`
+  (`ps_vcd.py`, results `.npz`, `run.log`; run from that folder for `sto3g_bse.gbs`). Analytic phase-space AAT from
+  the stage-A solver, d2E/dP dB = 4 sum_ai u^P_ai f^B_ai (u^P from F^alpha = -Gamma/M, f^B = +(1/2)(L + eps R_O nabla)),
+  vs finite difference: AAT to 4.5e-4 (CO) / 2.4e-4 (DO) of 0.92; interchanged form agrees to 1e-19. H2O2 HF/STO-3G
+  PS-DO rotational strengths: analytic 23.103, -26.321, 10.746, -7.953, 0.321, 116.573 = Titouan's magnitudes to all
+  digits, opposite sign; FD reproduces the user's `outdata_G1G2_AAT_biggrid_neggamma.log` PS-DO column. Input for
+  stage H; the formula still goes into the notes first.
+- [ ] B. Shared response builders, one per perturbation (replaces the copied nuclear/field blocks).
+- [ ] C. RHF `AnalyticTensor`: AAT and VG APT in one routine, both gauges, electronic/nuclear split; `vcd.py`.
+- [ ] D-F. MP2, CID, CISD onto `AnalyticTensor`.
+- [ ] G. LG APT and the Hessians (measure, then rename or drop).
+- [ ] H. Phase space: momentum Hessian onto the shared solver; analytic phase-space AAT d2E/dP dB (derive in the
+      notes first; check against the finite-difference phase-space AAT in test_030).
+- [ ] Later (needs GIAO integrals): derive the extra tensor terms for field-dependent orbitals. The CPHF side is already
+      in the notes (skeleton terms kept in eq:cphf_general); the tensor side is not.
+
 ## 2026-12-18 14:30 -- Phase space as a nuclear-momentum perturbation (branch `consolidate-fd-tensors`)
 
 Committed b449d82 (general driver), 6a9dbca (energy derivatives as data), d7453e0 (`P_nuc` as a Hamiltonian

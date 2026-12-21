@@ -3,6 +3,7 @@
 import numpy as np
 import opt_einsum as oe
 from apyib.analytic_base import AnalyticDerivative
+from apyib.perturbations import ORBITAL_RESPONSE
 from apyib.mp2_wfn import mp2_wfn
 from apyib.ci_wfn import ci_wfn
 from apyib.utils import solve_general_DIIS
@@ -35,27 +36,22 @@ class analytic_derivative(AnalyticDerivative):
 
         APT = np.zeros((natom * 3, 3))
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_E = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_el'])
+        A = kernel_E.A
 
         # Collect electric dipole integrals and build CPHF B vectors for 3 field directions.
         mu_AO = mints.ao_dipole()
-        B_elec = np.zeros((nv * no, 3))
-        h_dep_elec = np.zeros((3, nbf, nbf))
+        F_alpha_el = np.zeros((3, nbf, nbf))
         h_E = []
         for b in range(3):
             mu_AO[b] = mu_AO[b].np
             mu = oe.contract('mp,mn,nq->pq', np.conjugate(C), mu_AO[b], C)
-            # Electric-field CPHF right-hand side is just the (negative) MO dipole;
-            # no skeleton-Fock or overlap-derivative terms (AOs are field-independent).
-            B_elec[:, b] = -mu[v, o].reshape(nv * no)
-            h_dep_elec[b] = mu
+            # +mu: the negative of dH/dE = -mu (hamiltonian.py); the tensor contraction carries the
+            # compensating sign.
+            F_alpha_el[b] = mu
             h_E.append(mu)
 
-        # Vectorized CPHF solve for all 3 electric field directions simultaneously.
-        # ov_sign=-1: real perturbation (U[o,v] = -U[v,o].T, no overlap derivative).
-        # dep_sign=+1: B_oo = +h[o,o] + U*A.
-        U_E = self._solve_cphf(G, A, B_elec, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=-1, h_dep_all=h_dep_elec, dep_sign=+1)
+        U_E = self._solve_cphf(m, kernel_E, F_alpha_el, orbitals=orbitals)
 
         for N1 in atoms:
             T_a = mints.mo_oei_deriv1('KINETIC', N1, C_p4, C_p4)
@@ -127,12 +123,12 @@ class analytic_derivative(AnalyticDerivative):
         C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
         h, ERI, F, mints = m.h, m.ERI, m.F, m.mints
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         # Collect nuclear derivative integrals and build CPHF B vectors for all 3*natom directions.
-        B_nuc = np.zeros((nv * no, 3 * natom))
         S_nuc = np.zeros((3 * natom, nbf, nbf))
-        h_dep_nuc = np.zeros((3 * natom, nbf, nbf))
+        F_alpha_nuc = np.zeros((3 * natom, nbf, nbf))
         half_S = []
 
         for N1 in atoms:
@@ -154,38 +150,26 @@ class analytic_derivative(AnalyticDerivative):
                 F_d1 = h_d1 + oe.contract('piqi->pq', 2 * ERI_d1[a][:, o, :, o] - ERI_d1[a].swapaxes(2, 3)[:, o, :, o])
 
                 k = 3 * N1 + a
-                B_nuc[:, k] = (-F_d1[v, o]
-                                + oe.contract('ai,ii->ai', S_d1[a][v, o], F[o, o])
-                                + 0.5 * oe.contract('mn,amin->ai', S_d1[a][o, o], A.swapaxes(1, 2)[v, o, o, o])
-                                ).reshape(nv * no)
                 S_nuc[k] = S_d1[a]
-                h_dep_nuc[k] = F_d1
+                F_alpha_nuc[k] = F_d1
                 half_S.append(half_S_d1[a])
 
-        # Vectorized nuclear CPHF solve for all 3*natom directions simultaneously.
-        # ov_sign=-1: real perturbation; S_all provides overlap derivatives.
-        # dep_sign=+1: B_oo = +F_a[o,o] - S*F + U*A - 0.5*S*A.
-        U_R = self._solve_cphf(G, A, B_nuc, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=-1, S_all=S_nuc, h_dep_all=h_dep_nuc, dep_sign=+1)
+        U_R = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
 
-        A_elec, G_elec = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
+        A_elec = kernel_A.A
 
         # Collect nabla (velocity-gauge) integrals and build CPHF B vectors for 3 field directions.
         mu_elec_AO = mints.ao_nabla()
-        B_elec = np.zeros((nv * no, 3))
-        h_dep_elec = np.zeros((3, nbf, nbf))
+        F_alpha_mom = np.zeros((3, nbf, nbf))
         for a in range(3):
             mu_elec_AO[a] = -mu_elec_AO[a].np
             mu_elec = oe.contract('mp,mn,nq->pq', np.conjugate(C), mu_elec_AO[a], C)
-            # B = +mu_elec[v,o]: velocity gauge has positive sign (imaginary perturbation).
-            B_elec[:, a] = mu_elec[v, o].reshape(nv * no)
-            h_dep_elec[a] = mu_elec
+            # +nabla: the negative of Im dH/dA = -nabla (hamiltonian.py); the tensor contraction carries the
+            # compensating sign.
+            F_alpha_mom[a] = -mu_elec
 
-        # Vectorized velocity-gauge electric CPHF solve for all 3 directions simultaneously.
-        # ov_sign=+1: imaginary perturbation (U[o,v] = +U[v,o].T, no overlap derivative).
-        # dep_sign=-1: B_oo = -h[o,o] + U*A_elec.
-        U_E = self._solve_cphf(G_elec, A_elec, B_elec, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=+1, h_dep_all=h_dep_elec, dep_sign=-1)
+        U_E = self._solve_cphf(m, kernel_A, F_alpha_mom, orbitals=orbitals)
 
         APT_HF = np.zeros((natom * 3, 3))
         for lambda_alpha in range(3 * natom):
@@ -245,25 +229,24 @@ class analytic_derivative(AnalyticDerivative):
         # ------------------------------------------------------------------ #
         # Vector-potential (nabla) CPHF: vectorized over 3 directions.       #
         # ------------------------------------------------------------------ #
-        A_mom, G_mom = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
+        A_mom = kernel_A.A
 
         nabla_AO = mints.ao_nabla()
-        B_mom = np.zeros((nv * no, 3))
-        h_dep_mom = np.zeros((3, nbf, nbf))
+        F_alpha_mom = np.zeros((3, nbf, nbf))
         for b in range(3):
             nabla_AO[b] = -nabla_AO[b].np
             mu_nabla = oe.contract('mp,mn,nq->pq', np.conjugate(C), nabla_AO[b], C)
-            B_mom[:, b] = mu_nabla[v, o].reshape(nv * no)
-            h_dep_mom[b] = mu_nabla
+            # +nabla: the negative of Im dH/dA = -nabla (hamiltonian.py); the tensor contraction carries the
+            # compensating sign.
+            F_alpha_mom[b] = -mu_nabla
 
-        # Imaginary perturbation: ov_sign=+1, dep_sign=-1.
-        U_A = self._solve_cphf(G_mom, A_mom, B_mom, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=+1, h_dep_all=h_dep_mom, dep_sign=-1)
+        U_A = self._solve_cphf(m, kernel_A, F_alpha_mom, orbitals=orbitals)
 
         dT2_dA = []
         for b in range(3):
             U_a = U_A[b]
-            h_core = h_dep_mom[b]
+            h_core = -F_alpha_mom[b]  # the code's operator, -nabla
 
             df_dA = np.zeros((nbf, nbf))
             df_dA[o, o] -= h_core[o, o].copy()
@@ -290,12 +273,12 @@ class analytic_derivative(AnalyticDerivative):
         # ------------------------------------------------------------------ #
         # Nuclear CPHF: vectorized over all 3*natom displacements.           #
         # ------------------------------------------------------------------ #
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         npert_nuc = 3 * natom
-        B_nuc = np.zeros((nv * no, npert_nuc))
         S_nuc = np.zeros((npert_nuc, nbf, nbf))
-        h_dep_nuc = np.zeros((npert_nuc, nbf, nbf))
+        F_alpha_nuc = np.zeros((npert_nuc, nbf, nbf))
         h_core_nuc = []
         ERI_core_nuc = []
         half_S = []
@@ -319,24 +302,19 @@ class analytic_derivative(AnalyticDerivative):
                 F_core = h_core + oe.contract('piqi->pq', 2 * ERI_core[a][:, o, :, o] - ERI_core[a].swapaxes(2, 3)[:, o, :, o])
 
                 k = 3 * N1 + a
-                B_nuc[:, k] = (-F_core[v, o]
-                                + oe.contract('ai,ii->ai', S_core[a][v, o], F[o, o])
-                                + 0.5 * oe.contract('mn,amin->ai', S_core[a][o, o], A.swapaxes(1, 2)[v, o, o, o])
-                                ).reshape(nv * no)
                 S_nuc[k] = S_core[a]
-                h_dep_nuc[k] = F_core
+                F_alpha_nuc[k] = F_core
                 h_core_nuc.append(h_core)
                 ERI_core_nuc.append(ERI_core[a])
                 half_S.append(half_S_core[a])
 
-        U_R_list = self._solve_cphf(G, A, B_nuc, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                     ov_sign=-1, S_all=S_nuc, h_dep_all=h_dep_nuc, dep_sign=+1)
+        U_R_list = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
 
         for N1 in atoms:
             for a in range(3):
                 k = 3 * N1 + a
                 U_R = U_R_list[k]
-                F_core = h_dep_nuc[k]
+                F_core = F_alpha_nuc[k]
                 S_core_a = S_nuc[k]
                 ERI_core_a = ERI_core_nuc[k]
                 half_S_core_a = half_S[k]
@@ -483,7 +461,8 @@ class analytic_derivative(AnalyticDerivative):
         D_pqrs[v_, v_, o_, o_] += np.conjugate(2 * t2_n.swapaxes(0, 2).swapaxes(1, 3) - t2_n.swapaxes(2, 3).swapaxes(0, 2).swapaxes(1, 3)) * t0_n
         D_pqrs = D_pqrs[t_, t_, t_, t_]
 
-        A_mom, G_mom = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
+        A_mom = kernel_A.A
 
         nabla_AO_raw = mints.ao_nabla()
         nabla_AO = [-nabla_AO_raw[a].np for a in range(3)]
@@ -491,28 +470,9 @@ class analytic_derivative(AnalyticDerivative):
         for a in range(3):
             mu_nabla = oe.contract('mp,mn,nq->pq', np.conjugate(C), nabla_AO[a], C)
             h_core = mu_nabla
-            B = h_core[v, o]
-
-            U_a = np.zeros((nbf, nbf))
-            U_a[v, o] += (G_mom @ B.reshape((nv * no))).reshape(nv, no)
-            U_a[o, v] += U_a[v, o].T
-
-            if self.parameters['freeze_core'] == True or orbitals == 'canonical':
-                D = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1, 1)) + np.eye(no)
-                B_oo = -h_core[o, o].copy() + oe.contract('em,iejm->ij', U_a[v, o], A_mom.swapaxes(1, 2)[o, v, o, o])
-                U_a[o, o] += B_oo / D
-                D = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1, 1)) + np.eye(nv)
-                B_vv = -h_core[v, v].copy() + oe.contract('em,aebm->ab', U_a[v, o], A_mom.swapaxes(1, 2)[v, v, v, o])
-                U_a[v, v] += B_vv / D
-                for j in range(no):
-                    U_a[j, j] = 0
-                for c in range(no, nbf):
-                    U_a[c, c] = 0
-
-            if orbitals == 'non-canonical':
-                U_a[f_, f_] = 0
-                U_a[o_, o_] = 0
-                U_a[v_, v_] = 0
+            # +nabla: the negative of Im dH/dA = -nabla (hamiltonian.py); the tensor contraction carries the
+            # compensating sign.
+            U_a = self._solve_cphf(m, kernel_A, [-mu_nabla], orbitals=orbitals)[0]
 
             df_dA = np.zeros((nbf, nbf))
             df_dA[o, o] -= h_core[o, o].copy()
@@ -613,7 +573,8 @@ class analytic_derivative(AnalyticDerivative):
             dT2_dA.append(dt2_dA)
             U_A.append(U_a)
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         for N1 in atoms:
             T_core = mints.mo_oei_deriv1('KINETIC', N1, C_p4, C_p4)
@@ -632,28 +593,7 @@ class analytic_derivative(AnalyticDerivative):
 
                 h_core = T_core[a] + V_core[a]
                 F_core = h_core + oe.contract('piqi->pq', 2 * ERI_core[a][:, o, :, o] - ERI_core[a].swapaxes(2, 3)[:, o, :, o])
-                B = -F_core[v, o] + oe.contract('ai,ii->ai', S_core[a][v, o], F[o, o]) + 0.5 * oe.contract('mn,amin->ai', S_core[a][o, o], A.swapaxes(1, 2)[v, o, o, o])
-
-                U_R = np.zeros((nbf, nbf))
-                U_R[v, o] += (G @ B.reshape((nv * no))).reshape(nv, no)
-                U_R[o, v] -= U_R[v, o].T + S_core[a][o, v]
-
-                if self.parameters['freeze_core'] == True or orbitals == 'canonical':
-                    D = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1, 1)) + np.eye(no)
-                    B_oo = F_core[o, o].copy() - oe.contract('ij,jj->ij', S_core[a][o, o], F[o, o]) + oe.contract('em,iejm->ij', U_R[v, o], A.swapaxes(1, 2)[o, v, o, o]) - 0.5 * oe.contract('mn,imjn->ij', S_core[a][o, o], A.swapaxes(1, 2)[o, o, o, o])
-                    U_R[o, o] += B_oo / D
-                    D = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1, 1)) + np.eye(nv)
-                    B_vv = F_core[v, v].copy() - oe.contract('ab,bb->ab', S_core[a][v, v], F[v, v]) + oe.contract('em,aebm->ab', U_R[v, o], A.swapaxes(1, 2)[v, v, v, o]) - 0.5 * oe.contract('mn,ambn->ab', S_core[a][o, o], A.swapaxes(1, 2)[v, o, v, o])
-                    U_R[v, v] += B_vv / D
-                    for j in range(no):
-                        U_R[j, j] = -0.5 * S_core[a][j, j]
-                    for c in range(no, nbf):
-                        U_R[c, c] = -0.5 * S_core[a][c, c]
-
-                if orbitals == 'non-canonical':
-                    U_R[f_, f_] = -0.5 * S_core[a][f_, f_]
-                    U_R[o_, o_] = -0.5 * S_core[a][o_, o_]
-                    U_R[v_, v_] = -0.5 * S_core[a][v_, v_]
+                U_R = self._solve_cphf(m, kernel_R, [F_core], [S_core[a]], orbitals)[0]
 
                 df_dR = np.zeros((nbf, nbf))
                 df_dR[o, o] += F_core[o, o].copy()
@@ -880,25 +820,25 @@ class analytic_derivative(AnalyticDerivative):
         D_pqrs[o_, o_, o_, v_] -= 2 * oe.contract('kb,ijba->ijka', np.conjugate(t1_n), 2 * t2_n - t2_n.swapaxes(2, 3))
         D_pqrs = D_pqrs[t_, t_, t_, t_]
 
-        A_mom, G_mom = self._build_cphf_A(ERI, F, no, nv, o, v, sign=-1)
+        kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
+        A_mom = kernel_A.A
 
         nabla_AO_raw = mints.ao_nabla()
-        B_mom = np.zeros((nv * no, 3))
-        h_dep_mom = np.zeros((3, nbf, nbf))
+        F_alpha_mom = np.zeros((3, nbf, nbf))
         for a in range(3):
             nabla_AO_a = -nabla_AO_raw[a].np
             mu_nabla = oe.contract('mp,mn,nq->pq', np.conjugate(C), nabla_AO_a, C)
-            B_mom[:, a] = mu_nabla[v, o].reshape(nv * no)
-            h_dep_mom[a] = mu_nabla
+            # +nabla: the negative of Im dH/dA = -nabla (hamiltonian.py); the tensor contraction carries the
+            # compensating sign.
+            F_alpha_mom[a] = -mu_nabla
 
-        U_A = self._solve_cphf(G_mom, A_mom, B_mom, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=+1, h_dep_all=h_dep_mom, dep_sign=-1)
+        U_A = self._solve_cphf(m, kernel_A, F_alpha_mom, orbitals=orbitals)
 
         dT1_dA = []
         dT2_dA = []
 
         for a in range(3):
-            h_core = h_dep_mom[a]
+            h_core = -F_alpha_mom[a]  # the code's operator, -nabla
             U_a = U_A[a]
 
             df_dA = np.zeros((nbf, nbf))
@@ -1043,12 +983,12 @@ class analytic_derivative(AnalyticDerivative):
             dT1_dA.append(dt1_dA)
             dT2_dA.append(dt2_dA)
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         npert_nuc = 3 * natom
-        B_nuc = np.zeros((nv * no, npert_nuc))
         S_nuc = np.zeros((npert_nuc, nbf, nbf))
-        h_dep_nuc = np.zeros((npert_nuc, nbf, nbf))
+        F_alpha_nuc = np.zeros((npert_nuc, nbf, nbf))
         h_core_store = []
         ERI_core_store = []
         half_S_core_store = []
@@ -1072,25 +1012,20 @@ class analytic_derivative(AnalyticDerivative):
                 h_core = T_core[a] + V_core[a]
                 F_core = h_core + oe.contract('piqi->pq', 2 * ERI_arr[a][:, o, :, o] - ERI_arr[a].swapaxes(2, 3)[:, o, :, o])
 
-                B_nuc[:, k] = (-F_core[v, o]
-                               + oe.contract('ai,ii->ai', S_arr[a][v, o], F[o, o])
-                               + 0.5 * oe.contract('mn,amin->ai', S_arr[a][o, o], A.swapaxes(1, 2)[v, o, o, o])
-                               ).reshape(nv * no)
                 S_nuc[k] = S_arr[a]
-                h_dep_nuc[k] = F_core
+                F_alpha_nuc[k] = F_core
                 h_core_store.append(h_core)
                 ERI_core_store.append(ERI_arr[a].copy())
                 half_S_core_store.append(half_S_arr[a])
 
-        U_R_list = self._solve_cphf(G, A, B_nuc, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                     ov_sign=-1, S_all=S_nuc, h_dep_all=h_dep_nuc, dep_sign=+1)
+        U_R_list = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
 
         for N1 in atoms:
             for a in range(3):
                 k = 3 * N1 + a
                 U_R = U_R_list[k]
                 h_core = h_core_store[k]
-                F_core = h_dep_nuc[k]
+                F_core = F_alpha_nuc[k]
                 S_core_a = S_nuc[k]
                 ERI_core_a = ERI_core_store[k]
                 half_S_core_a = half_S_core_store[k]

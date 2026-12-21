@@ -5,6 +5,7 @@ import psi4
 import gc
 import opt_einsum as oe
 from apyib.analytic_base import AnalyticDerivative
+from apyib.perturbations import ORBITAL_RESPONSE
 from apyib.utils import compute_ERI_MO
 from apyib.utils import solve_general_DIIS
 
@@ -37,12 +38,12 @@ class analytic_derivative(AnalyticDerivative):
         N = self.H.molecule.nuclear_repulsion_energy_deriv2().np
         Hessian = np.zeros((natom * 3, natom * 3))
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         npert = 3 * natom
-        B_nuc = np.zeros((nv * no, npert))
         S_nuc = np.zeros((npert, nbf, nbf))
-        h_dep_nuc = np.zeros((npert, nbf, nbf))
+        F_alpha_nuc = np.zeros((npert, nbf, nbf))
         h_R = []
         ERI_R = []
         S_R = []
@@ -69,22 +70,14 @@ class analytic_derivative(AnalyticDerivative):
                 # CPHF right-hand side for nuclear perturbation k = 3*N1 + a:
                 # skeleton Fock term plus overlap-derivative corrections.
                 k = 3 * N1 + a
-                B_nuc[:, k] = (-F_a[v, o]
-                                + oe.contract('ai,ii->ai', S_a[a][v, o], F[o, o])
-                                + 0.5 * oe.contract('mn,amin->ai', S_a[a][o, o], A.swapaxes(1, 2)[v, o, o, o])
-                                ).reshape(nv * no)
                 S_nuc[k] = S_a[a]
-                h_dep_nuc[k] = F_a
+                F_alpha_nuc[k] = F_a
                 h_R.append(h_a)
                 ERI_R.append(ERI_a[a])
                 S_R.append(S_a[a])
                 F_R.append(F_a)
 
-        # Vectorized nuclear CPHF solve for all 3*natom directions simultaneously.
-        # ov_sign=-1: real perturbation (U[o,v] = -U[v,o].T - S[o,v]).
-        # dep_sign=+1: B_oo = +F_a[o,o] - S*F + U*A - 0.5*S*A.
-        U_R = self._solve_cphf(G, A, B_nuc, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=-1, S_all=S_nuc, h_dep_all=h_dep_nuc, dep_sign=+1)
+        U_R = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
 
         # Second pass: Hessian contractions using stored first-derivative data and solved U matrices.
         for N1 in atoms:
@@ -160,12 +153,12 @@ class analytic_derivative(AnalyticDerivative):
         N = self.H.molecule.nuclear_repulsion_energy_deriv2().np
         Hessian = np.zeros((natom * 3, natom * 3))
 
-        A, G = self._build_cphf_A(ERI, F, no, nv, o, v, sign=+1)
+        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+        A = kernel_R.A
 
         npert = 3 * natom
-        B_nuc = np.zeros((nv * no, npert))
         S_nuc = np.zeros((npert, nbf, nbf))
-        h_dep_nuc = np.zeros((npert, nbf, nbf))
+        F_alpha_nuc = np.zeros((npert, nbf, nbf))
         h_Ra_store = []
         F_Ra_store = []
         S_Ra_store = []
@@ -192,21 +185,13 @@ class analytic_derivative(AnalyticDerivative):
                 F_Ra = h_Ra + oe.contract('piqi->pq', 2 * ERI_Ra[a][:, o, :, o] - ERI_Ra[a].swapaxes(2, 3)[:, o, :, o])
 
                 k = 3 * N1 + a
-                B_nuc[:, k] = (-F_Ra[v, o]
-                                + oe.contract('ai,ii->ai', S_Ra[a][v, o], F[o, o])
-                                + 0.5 * oe.contract('mn,amin->ai', S_Ra[a][o, o], A.swapaxes(1, 2)[v, o, o, o])
-                                ).reshape(nv * no)
                 S_nuc[k] = S_Ra[a]
-                h_dep_nuc[k] = F_Ra
+                F_alpha_nuc[k] = F_Ra
                 h_Ra_store.append(h_Ra)
                 F_Ra_store.append(F_Ra)
                 S_Ra_store.append(S_Ra[a])
 
-        # Vectorized nuclear CPHF solve for all 3*natom directions simultaneously.
-        # ov_sign=-1: real perturbation; S_all provides overlap derivatives.
-        # dep_sign=+1: B_oo = +F_a[o,o] - S*F + U*A - 0.5*S*A.
-        U_R = self._solve_cphf(G, A, B_nuc, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                                ov_sign=-1, S_all=S_nuc, h_dep_all=h_dep_nuc, dep_sign=+1)
+        U_R = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
 
         # Second pass: symmetric Hessian contractions (upper triangle only, then symmetrize).
         for N1 in atoms:

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `perturbations.ORBITAL_RESPONSE`: how each perturbed parameter enters the CPHF
+  equations (`OrbitalResponse`: `imaginary`, `basis_dependent`). Covered by
+  `test_032_cphf.py`.
 - Spin-orbital CCSD (`cc_wfn.py`, method `CCSD_SO`), giving energies and t
   amplitudes. Validated against Psi4 to ~1e-13 for H2O2/STO-3G and H2O/6-31G*
   with and without frozen core, and against CFOUR through the phase-invariant
@@ -45,6 +48,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   core on/off).
 
 ### Changed
+- Every analytic CPHF solve (RHF/MP2/CID/CISD AATs and VG APTs, the RHF DO AAT,
+  the LG APT, both Hessians) goes through one solver,
+  `AnalyticDerivative._solve_cphf(m, kernel, F_alpha_all, S_alpha_all, orbitals)`,
+  which takes its real or imaginary form from the perturbation instead of
+  `sign` / `ov_sign` / `dep_sign` arguments. `_build_cphf_A` became
+  `_build_cphf_kernel(m, response)`. The CID and RHF DO AAT inline solves are
+  gone. Results unchanged (140 tensors to 2e-13; the canonical optimized
+  Hessian on H2O2 to 6e-11, rounding magnified by an 8e-4 orbital gap).
 - Restored `@pytest.mark.skip` markers on the slow spin-orbital AAT cases in
   `test_013_AAT_parallel.py`.
 - Finite-difference AATs and VG APTs now come from one class,

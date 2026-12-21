@@ -67,11 +67,11 @@ parameters = {
 | `ci_wfn.py` | `ci_wfn` | CID and CISD iterative solvers with DIIS |
 | `cc_wfn.py` | `cc_wfn` | Coupled cluster wavefunction object. `solve_CCSD_SO()` is a spin-orbital CCSD solver with DIIS, optionally solving the Lambda amplitudes; both the T and Lambda residuals are factored into intermediates (see CCSD notes below) |
 | `energy.py` | `energy()` | Unified entry point: builds `Hamiltonian`, runs SCF, dispatches to post-HF; returns `(E_list, T_list, C, basis)` where `T_list = [t0, t1, t2, l1, l2]` |
-| `perturbations.py` | `PERTURBED_PARAMETERS`, `EnergyDerivative`, `FieldPerturbation` | What a finite difference can step (`geom`, `F_el`, `F_mag`, `F_mom`, `P_nuc`); the energy derivatives as data (stepped parameters and sign): `NUCLEAR_GRADIENT`, `MAGNETIC_FIELD_GRADIENT`, `HESSIAN`, `LENGTH_GAUGE_APT`, `MOMENTUM_HESSIAN`, `PHASE_SPACE_AAT`; and the fields paired with nuclear displacements in overlap tensors, `MAGNETIC_FIELD`, `VECTOR_POTENTIAL` (overlap prefactor, nuclear term) |
+| `perturbations.py` | `PERTURBED_PARAMETERS`, `ORBITAL_RESPONSE`, `EnergyDerivative`, `FieldPerturbation` | What a finite difference can step (`geom`, `F_el`, `F_mag`, `F_mom`, `P_nuc`); how each enters the CPHF equations (`OrbitalResponse`: `imaginary`, `basis_dependent`); the energy derivatives as data (stepped parameters and sign): `NUCLEAR_GRADIENT`, `MAGNETIC_FIELD_GRADIENT`, `HESSIAN`, `LENGTH_GAUGE_APT`, `MOMENTUM_HESSIAN`, `PHASE_SPACE_AAT`; and the fields paired with nuclear displacements in overlap tensors, `MAGNETIC_FIELD`, `VECTOR_POTENTIAL` (overlap prefactor, nuclear term) |
 | `fin_diff.py` | `compute_energy_derivative()`, `displace()`, `finite_difference`, `DisplacedWavefunctions` | `compute_energy_derivative(parameters, derivative, steps, components=None, distributed_origin=False, num_processes=1)` computes every first and second energy derivative by central differences, serially or with a spawned pool; `displace(parameters, steps)` is the single place a step is applied and returns a copy. The `finite_difference` class only collects phase-aligned displaced wavefunctions: `compute_displaced_states(key, h)` and `compute_displaced_wavefunctions(perturbation, h_R, h_F)` for AATs and VG APTs |
 | `fin_diff_tensors.py` | `FiniteDifferenceTensor` | Finite-difference AATs and VG APTs (RHF, MP2, CID, CISD, and the `_SO` methods) from one class taking a `FieldPerturbation`; determinant and biorthonormal (LU) routes in spatial and spin orbitals; `compute_tensor(route, normalization)` returns the electronic and nuclear parts separately |
 | `parallel.py` | `compute_parallel_tensor()` | `compute_parallel_tensor(parameters, perturbation, ...)` runs the displaced SCFs and then the element contractions of an AAT or VG APT in spawned pools, returning electronic and nuclear parts. Energy derivatives run in parallel through `compute_energy_derivative(..., num_processes=n)` |
-| `analytic_base.py` | `AnalyticDerivative` | Base class for all analytic derivative objects: runs one RHF SCF on construction, provides `_setup_mo_basis()`, `_build_cphf_A()`, and `_solve_cphf()` (vectorized batched CPHF solve for all perturbation directions at once) |
+| `analytic_base.py` | `AnalyticDerivative` | Base class for all analytic derivative objects: runs one RHF SCF on construction, provides `_setup_mo_basis()`, `_build_cphf_kernel(m, response)` (orbital Hessian A' or A'', shared by kind), and `_solve_cphf(m, kernel, F_alpha_all, S_alpha_all, orbitals)`, the one CPHF solver every analytic routine uses |
 | `analytic_hessian.py` | `analytic_derivative(AnalyticDerivative)` | Analytic nuclear Hessian for RHF wavefunctions (two implementations: `compute_RHF_Hessian` and `compute_RHF_Hessian_opt`) |
 | `analytic_aats.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic axial tensors (magnetic field response) for RHF, MP2, CID, CISD |
 | `analytic_apts.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic polar tensors in length gauge (LG) and velocity gauge (VG) for RHF, MP2, CID, CISD |
@@ -278,7 +278,10 @@ editing either:
 | Nuclear term | `1/4 eps_{alpha beta gamma} R_{lambda gamma} Z_lambda` (origin-dependent) | `Z_lambda delta_{alpha beta}` |
 | `dERI_dA` | pure orbital rotation | pure orbital rotation (no skeleton ERI for the field perturbation) |
 
-CPHF sign conventions are the same as for AATs (`sign=-1, ov_sign=+1, dep_sign=-1`).
+Both are imaginary perturbations (`ORBITAL_RESPONSE['F_mag']`, `['F_mom']`); the solver derives the real/imaginary form from that,
+so no signs are passed. `_solve_cphf` takes F^alpha as dH/d alpha (its imaginary part for an imaginary perturbation).
+The magnetic field passes +L/2, which is that. The vector potential and the length-gauge electric field still pass the
+negative of dH/d alpha, compensated in the tensor contractions; cleaning that up is part of stage two.
 
 ### Phase Correction
 
@@ -299,6 +302,12 @@ factored implementation and share no algebra with it, so they are not dead code.
 Finite-difference AAT coverage lives in `test_011_AAT.py` (including the LU routes, for the VG APT too), `test_012_AAT_SO.py`, and `test_013_AAT_parallel.py`; `test_029_perturbations.py` checks the nuclear terms by hand.
 
 The energy-derivative driver is covered by `test_030_fin_diff_energy_derivatives.py`: stencil tests against a known quadratic energy (exact derivatives, including the distributed-origin rows), the displaced-state energies keeping their type (float64 for a real calculation, complex128 in a magnetic field with an imaginary part at rounding), `displace`, `EnergyDerivative` and the driver's errors, plus the nuclear gradient (driver and displaced states) against Psi4, the magnetic-field gradient (zero by time reversal), the momentum Hessian against the analytic one, and recorded regression values for the phase-space AATs (no independent route exists for those).
+
+The CPHF solver is covered by `test_032_cphf.py`: its output against the master equation of
+`general_hessian_theory.tex` (eq:cphf_general) written in complex arithmetic, for a real basis-dependent (nuclear) and an
+imaginary (magnetic) perturbation, canonical and non-canonical, frozen core on and off; orthonormality; the dependent
+pairs keeping the Fock matrix diagonal; the `ORBITAL_RESPONSE` table; the orbital Hessian shared by kind; the raises
+(basis dependence mismatched, GIAO, complex reference); and the parallel fill.
 
 The phase-space Hamiltonian is covered by `test_031_phase_space_hamiltonian.py`: nuclear masses and `T_nuc` against literature masses, the `-i P.Gamma/M` term in `V`, zero momentum leaving `V` untouched, and Gamma's antisymmetry, Gamma-tilde relation, and three sum rules: `sum_A Gamma'_A = -nabla` (Eq. 30), `sum_A Gamma''_A = 0` (Eq. 31), and `sum_A R_A x Gamma_A = -r x nabla` (rigid rotation; Psi4's `ao_angular_momentum` is `-<m|r x nabla|n>`). Gamma carries the sign of the derivative coupling `<m|d/dR_A|n>`; converting the phase-space AAT `d<m>/dP` to Stephens's AAT takes `+M/2` (Duston et al., JCTC 20, 7904 (2024), Eq. 90 with Stephens, J. Phys. Chem. 91, 1712 (1987), Eqs. 8-9).
 

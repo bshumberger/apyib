@@ -20,6 +20,50 @@ PERTURBED_PARAMETERS = {'geom': 'nuclear position',
 PER_ATOM_PARAMETERS = frozenset({'geom', 'P_nuc'})
 
 
+@dataclass(frozen=True)
+class OrbitalResponse:
+    """How a perturbation enters the coupled-perturbed Hartree-Fock (CPHF) equations.
+
+    Attributes
+    ----------
+    name : str
+        The physical perturbation, used in error messages.
+    imaginary : bool
+        Whether the derivative of the Hamiltonian, dH/d alpha, is purely imaginary (magnetic field, vector potential,
+        nuclear momentum) rather than real (nuclear position, electric field). For a real reference the orbital
+        response is then purely imaginary as well, U* = -U.
+    basis_dependent : bool
+        Whether the atomic orbitals depend on the perturbation, so that the skeleton overlap derivative S^alpha (and
+        the skeleton two-electron derivatives in F^alpha) enter. True for nuclear displacements. For a magnetic field
+        it is a choice: true for field-dependent (GIAO) orbitals, false for field-independent ones.
+
+    Notes
+    -----
+    The general CPHF equation (general_hessian_theory.tex, eq:cphf_general) couples U and U*:
+
+        sum_bj G_abij U_bj + sum_bj (2<ab|ij> - <ab|ji>) U*_bj = B_ai,
+        G_abij = (eps_b - eps_j) delta_ab delta_ij + 2<aj|ib> - <aj|bi>,
+        B_ai = -F^alpha_ai + S^alpha_ai eps_i + sum_jk S^alpha_jk (2<ak|ij> - <ak|ji>),
+
+    with orthonormality U*_pq + U_qp + S^alpha_pq = 0. A real perturbation (U* = U) adds the two couplings, giving the
+    orbital Hessian A'; an imaginary one (U* = -U) subtracts them, giving A''. For an imaginary perturbation the
+    solver works with the imaginary parts of F^alpha and U, which are real matrices.
+    """
+    name: str
+    imaginary: bool
+    basis_dependent: bool
+
+
+# How each perturbed parameter enters the CPHF equations, keyed like PERTURBED_PARAMETERS. The magnetic field is listed
+# with field-independent orbitals (common gauge); GIAOs would be dataclasses.replace(..., basis_dependent=True).
+ORBITAL_RESPONSE = {'geom': OrbitalResponse('nuclear position', imaginary=False, basis_dependent=True),
+                    'F_el': OrbitalResponse('electric field', imaginary=False, basis_dependent=False),
+                    'F_mag': OrbitalResponse('magnetic field', imaginary=True, basis_dependent=False),
+                    'F_mom': OrbitalResponse('vector potential (momentum field)', imaginary=True,
+                                             basis_dependent=False),
+                    'P_nuc': OrbitalResponse('nuclear momentum', imaginary=True, basis_dependent=False)}
+
+
 def compute_AAT_nuclear_term(geom, Z):
     """Compute the nuclear contribution to the atomic axial tensor.
 

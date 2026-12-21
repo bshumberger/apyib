@@ -2,6 +2,27 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 -- Stage A: one CPHF solver (branch `analytic-cphf`)
+
+- `perturbations.py`: `OrbitalResponse` (`name`, `imaginary`, `basis_dependent`) and `ORBITAL_RESPONSE`, keyed like
+  `PERTURBED_PARAMETERS`: geom real/basis dependent; F_el real; F_mag, F_mom, P_nuc imaginary; none of the fields
+  basis dependent.
+- `analytic_base.py`: `_cphf_fill_U` -> `_fill_orbital_response`; `_build_cphf_A(ERI, F, ..., sign)` ->
+  `_build_cphf_kernel(m, response)` (A' or A'' cached per MO basis by kind); `_solve_cphf(m, kernel, F_alpha_all,
+  S_alpha_all=None, orbitals, num_processes)` builds B itself (-F^alpha + S eps + (1/2) S A') and derives the
+  occupied-virtual relation, dependent-pair sign and diagonal from the response. Raises on basis dependence
+  mismatched with S_alpha_all, on imaginary + basis dependent (GIAO; terms not derived), on complex C.
+- `analytic_aats.py`, `analytic_apts.py`, `analytic_hessian.py`: all 20 solves moved onto it, including the six inline
+  ones (CID AAT nuclear/magnetic, RHF DO AAT nuclear/magnetic, CID VG APT nuclear/momentum). Magnetic F^alpha passed as
+  -mu_mag = +L/2 = Im dH/dB. Electric (LG) and vector potential pass the negative of dH/d alpha (commented at each
+  site), as the old code did; tensor contractions compensate.
+- Oracle (`$CLAUDE_JOB_DIR/tmp/stageA/oracle.py`): 140 quantities (every analytic routine, H2O and H2O2/STO-3G, frozen
+  core on/off, canonical/non-canonical, both normalizations) unchanged to 2.3e-13, except the canonical optimized
+  Hessian on H2O2 at 5.8e-11; the old code's two Hessians already differ by 7.4e-11 there (orbital gap 7.9e-4).
+- New `test_032_cphf.py` (17 tests). Mutation: 17 of 17 caught (after adding the diagonal-Fock check; orthonormality
+  alone missed the dependent-pair sign because F^alpha is symmetric).
+- Analytic tests 014, 018-022, 024-026, 030: 88 passed, 1 skipped.
+
 ## 2026-12-21 -- Displaced-state energies keep their type (branch `consolidate-fd-tensors`)
 
 - `fin_diff.compute_displaced_states`: energies collected in lists and returned as `np.array(E)` instead of filling a
