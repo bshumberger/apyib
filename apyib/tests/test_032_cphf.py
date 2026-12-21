@@ -16,7 +16,9 @@ from ..data.molecules import *
 #   B_ai = -F^alpha_ai + S^alpha_ai eps_i + sum_jk S^alpha_jk (2<ak|ij> - <ak|ji>),
 #
 # with orthonormality U*_pq + U_qp + S^alpha_pq = 0. The residuals here are written from that equation in complex
-# arithmetic, sharing no algebra with the solver's real/imaginary split.
+# arithmetic, sharing no algebra with the solver's real/imaginary split. The response builders around the solver
+# (skeleton derivatives, total Fock and two-electron derivatives) are checked against hamiltonian.py itself and against
+# the same complex formulas.
 
 
 def _parameters(freeze_core):
@@ -76,7 +78,7 @@ def _master_equation_residual(derivative, m, U, F_alpha, S_alpha):
     return B - lhs
 
 
-def _fock_derivative(derivative, m, U, F_alpha):
+def _total_fock_derivative(derivative, m, U, F_alpha):
     """Total derivative of the MO Fock matrix for complex U, phi'_p = sum_r U_rp phi_r, about canonical orbitals.
 
     dF_pq = F^alpha_pq + U*_qp eps_q + U_pq eps_p
@@ -128,7 +130,7 @@ def test_nuclear_response_solves_master_equation(reference, orbitals):
         # The determined dependent pairs keep the Fock matrix diagonal.
         mask = _off_diagonal_pairs(m, orbitals)
         if mask.any():
-            assert np.max(np.abs(_fock_derivative(derivative, m, U, F)[mask])) < 1e-10
+            assert np.max(np.abs(_total_fock_derivative(derivative, m, U, F)[mask])) < 1e-10
 
 
 @pytest.mark.parametrize('orbitals', ['non-canonical', 'canonical'])
@@ -145,7 +147,7 @@ def test_magnetic_response_solves_master_equation(reference, orbitals):
         assert np.max(np.abs(u - u.T)) < 1e-10
         mask = _off_diagonal_pairs(m, orbitals)
         if mask.any():
-            assert np.max(np.abs(_fock_derivative(derivative, m, 1j * u, 1j * f_a)[mask])) < 1e-10
+            assert np.max(np.abs(_total_fock_derivative(derivative, m, 1j * u, 1j * f_a)[mask])) < 1e-10
         # The perturbation is nonzero, so a vanishing response would pass the checks above trivially.
         assert np.max(np.abs(u)) > 1e-3
 
@@ -204,3 +206,151 @@ def test_parallel_fill_matches_serial(reference):
     parallel = derivative._solve_cphf(m, kernel, F_alpha, S_alpha, 'canonical', num_processes=2)
     # Equal to rounding: the arrays sent to the workers are made contiguous, which changes the summation order.
     assert max(np.max(np.abs(a - b)) for a, b in zip(serial, parallel)) < 1e-12
+
+
+# ---------------------------------------------------------------- response builders
+
+_GRID = {'ps_bf_locality_factor(beta)': 9.0, 'ps_bf_partitioning_factor(sigma)': 2.0,
+         'ps_bf_partitioning_prefactor': 'charge', 'spherical_grid_points': 302, 'radial_grid_points': 75,
+         'grid_pruning_scheme': 'none'}
+
+
+def _hamiltonian_derivative(parameters, key, component, origin=None, step=1e-3):
+    """(V(+h) - V(-h)) / 2h from hamiltonian.py, for one component of a field or nuclear momentum."""
+    def V(h):
+        p = dict(parameters, **_GRID)
+        if key == 'P_nuc':
+            P = np.zeros((3, 3))
+            P[component // 3, component % 3] = h
+            p['P_nuc'] = P.tolist()
+        else:
+            field = [0.0, 0.0, 0.0]
+            field[component] = h
+            p[key] = field
+        if origin is not None:
+            p['magnetic_gauge_origin'] = 'distributed-origin'
+            p['gauge_origin'] = list(origin)
+        return apyib.hamiltonian.Hamiltonian(p).V
+    return (V(step) - V(-step)) / (2 * step)
+
+
+@pytest.mark.parametrize('key, origin', [('F_el', None), ('F_mag', None), ('F_mag', (0.3, -0.7, 1.1)),
+                                         ('F_mom', None), ('P_nuc', None)])
+def test_skeleton_derivatives_match_hamiltonian(key, origin):
+    # The skeleton derivative of a field (or nuclear momentum) is dH/d alpha as hamiltonian.py applies it: the real
+    # part for a real perturbation, the imaginary part for an imaginary one. V is linear in each, so the central
+    # difference is exact up to rounding.
+    psi4.core.be_quiet()
+    parameters = dict(_parameters(False), **_GRID)
+    derivative = apyib.analytic_base.AnalyticDerivative(parameters)
+    m = derivative._setup_mo_basis()
+    atom = 1 if key == 'P_nuc' else None
+    skeleton = derivative._skeleton_derivatives(m, key, atom=atom, origin=origin)
+    imaginary = ORBITAL_RESPONSE[key].imaginary
+    for a in range(3):
+        dV = _hamiltonian_derivative(parameters, key, 3 * (atom or 0) + a, origin)
+        expected = oe.contract('mp,mn,nq->pq', m.C, dV.imag if imaginary else dV.real, m.C)
+        assert np.max(np.abs(dV.real if imaginary else dV.imag)) < 1e-12
+        # Nonzero, so the comparison cannot pass trivially (Gamma / M is ~1e-4 for a hydrogen).
+        assert np.max(np.abs(expected)) > 1e-5
+        assert np.max(np.abs(skeleton.F[a] - expected)) < 1e-9
+    assert skeleton.S is None and skeleton.ERI is None and skeleton.half_S is None
+
+
+def test_nuclear_skeleton_derivatives(reference):
+    derivative, m = reference
+    F_alpha, S_alpha = _nuclear_derivatives(m)
+    for atom in range(m.natom):
+        skeleton = derivative._skeleton_derivatives(m, 'geom', atom=atom)
+        rows = slice(3 * atom, 3 * atom + 3)
+        assert np.max(np.abs(skeleton.F - F_alpha[rows])) < 1e-12
+        assert np.max(np.abs(skeleton.S - S_alpha[rows])) < 1e-12
+        for a in range(3):
+            # S^alpha = <d p|q> + <p|d q>: the two half derivatives sum to the full one.
+            assert np.max(np.abs(skeleton.half_S[a] + skeleton.half_S[a].T - skeleton.S[a])) < 1e-12
+            # F^alpha = h^alpha + sum_i (2<pi|qi>^alpha - <pi|iq>^alpha), from the stored pieces.
+            g = skeleton.ERI[a]
+            assert np.max(np.abs(skeleton.h[a] + 2 * oe.contract('piqi->pq', g[:, m.o, :, m.o])
+                                 - oe.contract('piiq->pq', g[:, m.o, m.o, :]) - skeleton.F[a])) < 1e-12
+
+
+@pytest.mark.parametrize('orbitals', ['non-canonical', 'canonical'])
+@pytest.mark.parametrize('key', ['geom', 'F_mag'])
+def test_fock_derivative(reference, orbitals, key):
+    # Against the complex formula _total_fock_derivative (full sum over r, no orthonormality used). Its
+    # occupied-virtual block must vanish too: that is the CPHF condition dF_ai = 0.
+    derivative, m = reference
+    kernel = derivative._build_cphf_kernel(m, ORBITAL_RESPONSE[key])
+    if key == 'geom':
+        F_alpha, S_alpha = _nuclear_derivatives(m)
+        U_all = derivative._solve_cphf(m, kernel, F_alpha, S_alpha, orbitals)
+        cases = [(U, F, S, U, F) for U, F, S in zip(U_all, F_alpha, S_alpha)]
+    else:
+        f = _magnetic_derivatives(m)
+        u_all = derivative._solve_cphf(m, kernel, f, orbitals=orbitals)
+        cases = [(u, f_a, None, 1j * u, 1j * f_a) for u, f_a in zip(u_all, f)]
+    largest = 0.0
+    for U, F, S, U_complex, F_complex in cases:
+        dF = derivative._fock_derivative(m, kernel, U, F, S)
+        largest = max(largest, np.max(np.abs(dF)))
+        full = _total_fock_derivative(derivative, m, U_complex, F_complex)
+        if key == 'F_mag':
+            assert np.max(np.abs(full.real)) < 1e-12
+            full = full.imag
+        assert np.max(np.abs(full[m.v, m.o])) < 1e-10 and np.max(np.abs(full[m.o, m.v])) < 1e-10
+        for block in (m.o, m.v):
+            assert np.max(np.abs(dF[block, block] - full[block, block])) < 1e-10
+        assert not dF[m.o, m.v].any() and not dF[m.v, m.o].any()
+    if key == 'F_mag' and orbitals == 'canonical':
+        # Canonical orbitals keep dF diagonal, and an imaginary dF has no diagonal (f_pp + u_pp eps_p - u_pp eps_p,
+        # f antisymmetric): the orbital energies do not change to first order in the field.
+        assert largest < 1e-10
+    else:
+        assert largest > 1e-3
+
+
+@pytest.mark.parametrize('key', ['geom', 'F_mag'])
+def test_eri_derivative(reference, key):
+    # d<pq|rs> = <pq|rs>^alpha + sum_t [U*_tp <tq|rs> + U*_tq <pt|rs> + U_tr <pq|ts> + U_ts <pq|rt>], evaluated in
+    # complex arithmetic for an arbitrary U (the formula is not specific to CPHF solutions).
+    derivative, m = reference
+    rng = np.random.default_rng(7)
+    u = rng.standard_normal((m.nbf, m.nbf))
+    kernel = derivative._build_cphf_kernel(m, ORBITAL_RESPONSE[key])
+    g = m.ERI
+    if key == 'geom':
+        skeleton_ERI = derivative._skeleton_derivatives(m, 'geom', atom=0).ERI[1]
+        U = u
+        built = derivative._eri_derivative(m, kernel, u, skeleton_ERI)
+    else:
+        skeleton_ERI = 0
+        U = 1j * u
+        built = 1j * derivative._eri_derivative(m, kernel, u)
+    Uc = np.conjugate(U)
+    expected = (skeleton_ERI + oe.contract('tp,tqrs->pqrs', Uc, g) + oe.contract('tq,ptrs->pqrs', Uc, g)
+                + oe.contract('tr,pqts->pqrs', U, g) + oe.contract('ts,pqrt->pqrs', U, g))
+    assert np.max(np.abs(built - expected)) < 1e-10
+
+
+def test_builder_errors(reference):
+    derivative, m = reference
+    nuclear = derivative._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
+    magnetic = derivative._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mag'])
+    zero = np.zeros((m.nbf, m.nbf))
+    with pytest.raises(ValueError, match='nuclear position needs atom'):
+        derivative._skeleton_derivatives(m, 'geom')
+    with pytest.raises(ValueError, match='electric field takes no atom'):
+        derivative._skeleton_derivatives(m, 'F_el', atom=0)
+    with pytest.raises(ValueError, match='gauge origin applies only to the magnetic field'):
+        derivative._skeleton_derivatives(m, 'F_mom', origin=(0.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="No skeleton derivatives for 'F_magnetic'"):
+        derivative._skeleton_derivatives(m, 'F_magnetic')
+    with pytest.raises(ValueError, match='nuclear position is basis dependent, so S_alpha must be given'):
+        derivative._fock_derivative(m, nuclear, zero, zero)
+    with pytest.raises(ValueError, match='magnetic field is not basis dependent, so S_alpha must not'):
+        derivative._fock_derivative(m, magnetic, zero, zero, zero)
+    with pytest.raises(ValueError, match='nuclear position is basis dependent, so ERI_alpha must be given'):
+        derivative._eri_derivative(m, nuclear, zero)
+    with pytest.raises(ValueError, match='magnetic field is not basis dependent, so ERI_alpha must not'):
+        derivative._eri_derivative(m, magnetic, zero, np.zeros((m.nbf,) * 4))
+

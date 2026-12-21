@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from apyib.hamiltonian import Hamiltonian
 from apyib.hf_wfn import hf_wfn
 from apyib.utils import get_slices
+from apyib.integrals import compute_phase_space_coupling
+from apyib.perturbations import LEVI_CIVITA, ORBITAL_RESPONSE
 
 
 def _fill_orbital_response(U_vo, A, F, D_oo, D_vv, no, nv, o, v, f_, o_, v_, imaginary, F_alpha, S_alpha,
@@ -262,3 +264,159 @@ class AnalyticDerivative:
             with mp.get_context('spawn').Pool(processes=num_processes) as pool:
                 return pool.starmap(_fill_orbital_response, jobs)
         return [_fill_orbital_response(*job) for job in jobs]
+
+    def _skeleton_derivatives(self, m, key, atom=None, origin=None):
+        """Derivatives of the Hamiltonian with the MO coefficients held fixed, for the three directions of a perturbation.
+
+        Parameters
+        ----------
+        m : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        key : str
+            A key of perturbations.ORBITAL_RESPONSE.
+        atom : int, optional
+            The atom, for the per-atom perturbations 'geom' and 'P_nuc'.
+        origin : array_like, shape (3,), optional
+            Gauge origin of the magnetic dipole (bohr), for 'F_mag'. Default: the coordinate origin, as hamiltonian.py.
+
+        Returns
+        -------
+        types.SimpleNamespace
+            ``response``, the perturbations.OrbitalResponse; ``F``, shape (3, nbf, nbf), the skeleton Fock derivative,
+            dH/d alpha in the MO basis (its imaginary part for an imaginary perturbation); and, for a basis-dependent
+            perturbation, ``h`` (one-electron part of F), ``S`` (overlap), ``ERI`` (list of three <pq|rs>^alpha), and
+            ``half_S`` (<p|d q/d alpha>, Psi4's 'LEFT' half-derivative overlap). These are None otherwise.
+
+        Notes
+        -----
+        The signs are those of hamiltonian.py: dH/dE = -mu (Psi4's ao_dipole, which carries the electron charge);
+        Im dH/dB = +(1/2)(L + eps R_O nabla), with L Psi4's ao_angular_momentum, = -<r x nabla>; Im dH/dA = -nabla;
+        Im dH/dP_A = -Gamma_A / M_A.
+        """
+        if key not in ORBITAL_RESPONSE:
+            raise ValueError(f"No skeleton derivatives for {key!r}.")
+        response = ORBITAL_RESPONSE[key]
+        if (atom is None) == (key in ('geom', 'P_nuc')):
+            raise ValueError(f"The {response.name} {'needs' if atom is None else 'takes no'} atom.")
+        if origin is not None and key != 'F_mag':
+            raise ValueError(f"A gauge origin applies only to the magnetic field, not the {response.name}.")
+        C, o = m.C, m.o
+
+        def to_mo(X):
+            return oe.contract('mp,mn,nq->pq', C, X, C)
+
+        skeleton = SimpleNamespace(response=response, h=None, S=None, ERI=None, half_S=None)
+        if key == 'geom':
+            T = m.mints.mo_oei_deriv1('KINETIC', atom, m.C_p4, m.C_p4)
+            V = m.mints.mo_oei_deriv1('POTENTIAL', atom, m.C_p4, m.C_p4)
+            S = m.mints.mo_oei_deriv1('OVERLAP', atom, m.C_p4, m.C_p4)
+            ERI = m.mints.mo_tei_deriv1(atom, m.C_p4, m.C_p4, m.C_p4, m.C_p4)
+            half_S = m.mints.mo_overlap_half_deriv1('LEFT', atom, m.C_p4, m.C_p4)
+            skeleton.h = np.array([T[a].np + V[a].np for a in range(3)])
+            skeleton.S = np.array([S[a].np for a in range(3)])
+            skeleton.ERI = [ERI[a].np.swapaxes(1, 2) for a in range(3)]  # (pr|qs) -> <pq|rs>
+            skeleton.half_S = np.array([half_S[a].np for a in range(3)])
+            # F^alpha_pq = h^alpha_pq + sum_i (2<pi|qi>^alpha - <pi|iq>^alpha)
+            skeleton.F = np.array([skeleton.h[a] + oe.contract('piqi->pq', 2 * g[:, o, :, o] - g.swapaxes(2, 3)[:, o, :, o])
+                                   for a, g in enumerate(skeleton.ERI)])
+        elif key == 'F_el':
+            dipole = m.mints.ao_dipole()
+            skeleton.F = np.array([to_mo(-dipole[a].np) for a in range(3)])
+        elif key == 'F_mag':
+            R_O = np.zeros(3) if origin is None else np.asarray(origin, dtype=float)
+            L = m.mints.ao_angular_momentum()
+            nabla = m.mints.ao_nabla()
+            skeleton.F = np.array([to_mo(0.5 * (L[b].np + sum(LEVI_CIVITA[b, g, d] * R_O[g] * nabla[d].np
+                                                            for g in range(3) for d in range(3))))
+                                   for b in range(3)])
+        elif key == 'F_mom':
+            nabla = m.mints.ao_nabla()
+            skeleton.F = np.array([to_mo(-nabla[a].np) for a in range(3)])
+        elif key == 'P_nuc':
+            # Gamma at P = 0; built once, since the grid is the expensive part.
+            if getattr(self, 'phase_space_coupling', None) is None:
+                self.phase_space_coupling = compute_phase_space_coupling(self.parameters, self.H.molecule,
+                                                                         self.H.basis_set, self.H.S)
+            coupling = self.phase_space_coupling
+            skeleton.F = np.array([to_mo(-coupling.Gamma[atom, a] / coupling.masses[atom]) for a in range(3)])
+        return skeleton
+
+    def _fock_derivative(self, m, kernel, U, F_alpha, S_alpha=None):
+        """Total derivative of the MO Fock matrix along one direction, from its CPHF response.
+
+        Parameters
+        ----------
+        m : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        kernel : types.SimpleNamespace
+            From _build_cphf_kernel, for the perturbation U responds to.
+        U : ndarray, shape (nbf, nbf)
+            CPHF response from _solve_cphf (imaginary part for an imaginary perturbation).
+        F_alpha : ndarray, shape (nbf, nbf)
+            Skeleton Fock derivative from _skeleton_derivatives.
+        S_alpha : ndarray, shape (nbf, nbf), optional
+            Skeleton overlap derivative; required for a basis-dependent perturbation.
+
+        Returns
+        -------
+        ndarray, shape (nbf, nbf)
+            dF_pq/d alpha (imaginary part for an imaginary perturbation). The occupied-virtual blocks are zero: the CPHF
+            equations are dF_ai/d alpha = 0.
+
+        Notes
+        -----
+        dF_pq = F^alpha_pq + U_pq eps_p + U*_qp eps_q + sum_rk [U*_rk (2<pr|qk> - <pr|kq>) + U_rk (2<pk|qr> - <pk|rq>)],
+        k occupied. With orthonormality the occupied part of the sum over r becomes -(1/2) sum S^alpha_mn A'_imjn, and
+        the virtual part sum_em U_em A_iejm, which is the form evaluated here.
+        """
+        if kernel.response.basis_dependent != (S_alpha is not None):
+            raise ValueError(f"The {kernel.response.name} is {'' if kernel.response.basis_dependent else 'not '}basis "
+                             f"dependent, so S_alpha must {'' if kernel.response.basis_dependent else 'not '}be given.")
+        o, v, A, eps = m.o, m.v, kernel.A, self.wfn.eps
+        # U* = +U (real) or -U (imaginary).
+        conjugate_sign = -1 if kernel.response.imaginary else +1
+        dF = np.zeros((m.nbf, m.nbf), dtype=np.result_type(U, F_alpha))
+        for block, A_block in ((o, A.swapaxes(1, 2)[o, v, o, o]), (v, A.swapaxes(1, 2)[v, v, v, o])):
+            dF[block, block] = (F_alpha[block, block]
+                                + U[block, block] * eps[block].reshape(-1, 1)
+                                + conjugate_sign * U[block, block].T * eps[block]
+                                + oe.contract('em,peqm->pq', U[v, o], A_block))
+        if S_alpha is not None:
+            dF[o, o] -= 0.5 * oe.contract('mn,imjn->ij', S_alpha[o, o], A.swapaxes(1, 2)[o, o, o, o])
+            dF[v, v] -= 0.5 * oe.contract('mn,ambn->ab', S_alpha[o, o], A.swapaxes(1, 2)[v, o, v, o])
+        return dF
+
+    def _eri_derivative(self, m, kernel, U, ERI_alpha=None):
+        """Total derivative of the MO two-electron integrals <pq|rs> along one direction.
+
+        Parameters
+        ----------
+        m : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        kernel : types.SimpleNamespace
+            From _build_cphf_kernel, for the perturbation U responds to.
+        U : ndarray, shape (nbf, nbf)
+            CPHF response from _solve_cphf (imaginary part for an imaginary perturbation).
+        ERI_alpha : ndarray, shape (nbf, nbf, nbf, nbf), optional
+            Skeleton derivative <pq|rs>^alpha; required for a basis-dependent perturbation.
+
+        Returns
+        -------
+        ndarray, shape (nbf, nbf, nbf, nbf)
+            d<pq|rs>/d alpha (imaginary part for an imaginary perturbation).
+
+        Notes
+        -----
+        d<pq|rs> = <pq|rs>^alpha + sum_t [U*_tp <tq|rs> + U*_tq <pt|rs> + U_tr <pq|ts> + U_ts <pq|rt>]: the bra orbitals
+        enter conjugated.
+        """
+        if kernel.response.basis_dependent != (ERI_alpha is not None):
+            raise ValueError(f"The {kernel.response.name} is {'' if kernel.response.basis_dependent else 'not '}basis "
+                             f"dependent, so ERI_alpha must {'' if kernel.response.basis_dependent else 'not '}be given.")
+        ERI = m.ERI
+        conjugate_sign = -1 if kernel.response.imaginary else +1
+        dERI = (conjugate_sign * (oe.contract('tp,tqrs->pqrs', U, ERI) + oe.contract('tq,ptrs->pqrs', U, ERI))
+                + oe.contract('tr,pqts->pqrs', U, ERI) + oe.contract('ts,pqrt->pqrs', U, ERI))
+        if ERI_alpha is not None:
+            dERI = dERI + ERI_alpha
+        return dERI

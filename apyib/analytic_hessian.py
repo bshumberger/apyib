@@ -29,55 +29,21 @@ class analytic_derivative(AnalyticDerivative):
             [E_h / a_0^2].
         """
         m = self._setup_mo_basis()
-        C, nbf, no, nv = m.C, m.nbf, m.no, m.nv
-        f_, o_, v_, t_ = m.f_, m.o_, m.v_, m.t_
-        o, v, t = m.o, m.v, m.t
+        o = m.o
         C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
-        h, ERI, F, mints = m.h, m.ERI, m.F, m.mints
+        ERI, F, mints = m.ERI, m.F, m.mints
 
         N = self.H.molecule.nuclear_repulsion_energy_deriv2().np
         Hessian = np.zeros((natom * 3, natom * 3))
 
+        # First pass: skeleton first derivatives and the CPHF response for every displacement.
         kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        A = kernel_R.A
-
-        npert = 3 * natom
-        S_nuc = np.zeros((npert, nbf, nbf))
-        F_alpha_nuc = np.zeros((npert, nbf, nbf))
-        h_R = []
-        ERI_R = []
-        S_R = []
-        F_R = []
-
-        # First pass: collect all first-derivative integrals and build CPHF B vectors.
+        F_R, S_R = [], []
         for N1 in atoms:
-            T_a = mints.mo_oei_deriv1('KINETIC', N1, C_p4, C_p4)
-            V_a = mints.mo_oei_deriv1('POTENTIAL', N1, C_p4, C_p4)
-            S_a = mints.mo_oei_deriv1('OVERLAP', N1, C_p4, C_p4)
-            ERI_a = mints.mo_tei_deriv1(N1, C_p4, C_p4, C_p4, C_p4)
-
-            for a in range(3):
-                T_a[a] = T_a[a].np
-                V_a[a] = V_a[a].np
-                S_a[a] = S_a[a].np
-                ERI_a[a] = ERI_a[a].np
-                ERI_a[a] = ERI_a[a].swapaxes(1, 2)
-
-                # Skeleton-derivative Fock matrix for this Cartesian displacement.
-                h_a = T_a[a] + V_a[a]
-                F_a = h_a + oe.contract('piqi->pq', 2 * ERI_a[a][:, o, :, o] - ERI_a[a].swapaxes(2, 3)[:, o, :, o])
-
-                # CPHF right-hand side for nuclear perturbation k = 3*N1 + a:
-                # skeleton Fock term plus overlap-derivative corrections.
-                k = 3 * N1 + a
-                S_nuc[k] = S_a[a]
-                F_alpha_nuc[k] = F_a
-                h_R.append(h_a)
-                ERI_R.append(ERI_a[a])
-                S_R.append(S_a[a])
-                F_R.append(F_a)
-
-        U_R = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
+            skeleton = self._skeleton_derivatives(m, 'geom', atom=N1)
+            F_R.extend(skeleton.F)
+            S_R.extend(skeleton.S)
+        U_R = self._solve_cphf(m, kernel_R, F_R, S_R, orbitals)
 
         # Second pass: Hessian contractions using stored first-derivative data and solved U matrices.
         for N1 in atoms:
@@ -139,22 +105,19 @@ class analytic_derivative(AnalyticDerivative):
             [E_h / a_0^2].
         """
         m = self._setup_mo_basis()
-        C, nbf, no, nv = m.C, m.nbf, m.no, m.nv
-        f_, o_, v_, t_ = m.f_, m.o_, m.v_, m.t_
-        o, v, t = m.o, m.v, m.t
+        C, nbf = m.C, m.nbf
+        o = m.o
         C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
-        h, mints = m.h, m.mints
+        mints = m.mints
 
         # Use the frozen-core-aware ERI transform for the optimised variant.
         ERI = compute_ERI_MO(self.parameters, self.wfn, m.C_list)
         ERI = ERI.swapaxes(1, 2)  # (pr|qs) -> <pq|rs>
-        F = h + oe.contract('piqi->pq', 2 * ERI[:, o, :, o] - ERI.swapaxes(2, 3)[:, o, :, o])
 
         N = self.H.molecule.nuclear_repulsion_energy_deriv2().np
         Hessian = np.zeros((natom * 3, natom * 3))
 
         kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        A = kernel_R.A
 
         npert = 3 * natom
         S_nuc = np.zeros((npert, nbf, nbf))

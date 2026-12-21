@@ -2,6 +2,17 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 14:10 -- Stage B: shared response builders, physical signs (branch `analytic-cphf`)
+
+- `analytic_base.py`: `_skeleton_derivatives(m, key, atom=None, origin=None)` returns F, and for `geom` also h, S,
+  ERI (<pq|rs>) and the half-derivative overlap; `_fock_derivative(m, kernel, U, F_alpha, S_alpha=None)` and
+  `_eri_derivative(m, kernel, U, ERI_alpha=None)` give the total first derivatives. All raise on misuse.
+- `analytic_aats.py`, `analytic_apts.py`, `analytic_hessian.py`: copied integral/Fock/ERI blocks replaced by the
+  builders; nuclear responses per atom. LG APT rewritten as -d2E/dR dE with dH/dE = -mu; VG APTs return
+  `2 * APT + N`. Unused unpacked names trimmed.
+- `test_032_cphf.py`: builder tests (field operators vs hamiltonian.py, nuclear skeleton vs Psi4, Fock and ERI
+  derivatives vs complex formulas, raises); test helper renamed `_total_fock_derivative`.
+
 ## 2026-12-21 -- Stage A: one CPHF solver (branch `analytic-cphf`)
 
 - `perturbations.py`: `OrbitalResponse` (`name`, `imaginary`, `basis_dependent`) and `ORBITAL_RESPONSE`, keyed like

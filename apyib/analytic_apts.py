@@ -28,66 +28,44 @@ class analytic_derivative(AnalyticDerivative):
             Atomic polar tensor ``dmu_beta / dR_alpha`` [e].
         """
         m = self._setup_mo_basis()
-        C, nbf, no, nv = m.C, m.nbf, m.no, m.nv
-        f_, o_, v_, t_ = m.f_, m.o_, m.v_, m.t_
-        o, v, t = m.o, m.v, m.t
-        C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
-        h, ERI, F, mints = m.h, m.ERI, m.F, m.mints
+        C = m.C
+        o = m.o
+        natom, atoms = m.natom, m.atoms
+        ERI, F, mints = m.ERI, m.F, m.mints
 
         APT = np.zeros((natom * 3, 3))
 
+        # Electric-field response, from dH/dE = -mu.
         kernel_E = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_el'])
-        A = kernel_E.A
-
-        # Collect electric dipole integrals and build CPHF B vectors for 3 field directions.
-        mu_AO = mints.ao_dipole()
-        F_alpha_el = np.zeros((3, nbf, nbf))
-        h_E = []
-        for b in range(3):
-            mu_AO[b] = mu_AO[b].np
-            mu = oe.contract('mp,mn,nq->pq', np.conjugate(C), mu_AO[b], C)
-            # +mu: the negative of dH/dE = -mu (hamiltonian.py); the tensor contraction carries the
-            # compensating sign.
-            F_alpha_el[b] = mu
-            h_E.append(mu)
-
-        U_E = self._solve_cphf(m, kernel_E, F_alpha_el, orbitals=orbitals)
+        dH_dE = self._skeleton_derivatives(m, 'F_el').F
+        U_E = self._solve_cphf(m, kernel_E, dH_dE, orbitals=orbitals)
 
         for N1 in atoms:
-            T_a = mints.mo_oei_deriv1('KINETIC', N1, C_p4, C_p4)
-            V_a = mints.mo_oei_deriv1('POTENTIAL', N1, C_p4, C_p4)
-            S_a = mints.mo_oei_deriv1('OVERLAP', N1, C_p4, C_p4)
-            ERI_a = mints.mo_tei_deriv1(N1, C_p4, C_p4, C_p4, C_p4)
-            h_ab = mints.ao_elec_dip_deriv1(N1)
+            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=N1)
+            dipole_derivative = mints.ao_elec_dip_deriv1(N1)
 
             for a in range(3):
-                T_R = T_a[a].np
-                V_R = V_a[a].np
-                S_R = S_a[a].np
-                ERI_R = ERI_a[a].np
-                ERI_R = ERI_R.swapaxes(1, 2)
-
-                h_R = T_R + V_R
-                F_R = h_R + oe.contract('pkqk->pq', 2 * ERI_R[:, o, :, o] - ERI_R[:, o, o, :].swapaxes(2, 3))
-
+                F_R, S_R = skeleton_R.F[a], skeleton_R.S[a]
                 lambda_alpha = 3 * N1 + a
                 for beta in range(3):
-                    h_RE = h_ab[a + 3 * beta].np
-                    h_RE = oe.contract('mp,mn,nq->pq', np.conjugate(C), h_RE, C)
+                    # Skeleton mixed derivative d2H/dR dE = -d mu/dR.
+                    dH_dE_dR = -oe.contract('mp,mn,nq->pq', C, dipole_derivative[a + 3 * beta].np, C)
 
-                    # APT element dmu_beta/dR_alpha: explicit mixed nuclear-field
-                    # derivative (h_RE) plus orbital-response and overlap-derivative terms.
-                    APT[lambda_alpha][beta] += 2 * oe.contract('ii->', h_RE[o, o])
-                    APT[lambda_alpha][beta] += 2 * oe.contract('pi,pi->', U_E[beta][:, o], F_R[:, o] + F_R[o, :].T)
-                    APT[lambda_alpha][beta] -= 2 * oe.contract('pi,pj,ij->', U_E[beta][:, o], S_R[:, o], F[o, o])
-                    APT[lambda_alpha][beta] -= 2 * oe.contract('pj,ip,ij->', U_E[beta][:, o], S_R[o, :], F[o, o])
-                    APT[lambda_alpha][beta] -= 2 * oe.contract('ij,ij->', S_R[o, o], h_E[beta][o, o])
-                    APT[lambda_alpha][beta] -= 2 * oe.contract('ij,ki,kj->', S_R[o, o], U_E[beta][o, o], F[o, o])
-                    APT[lambda_alpha][beta] -= 2 * oe.contract('ij,kj,ik->', S_R[o, o], U_E[beta][o, o], F[o, o])
-                    APT[lambda_alpha][beta] -= 2 * oe.contract('ij,pk,ipjk->', S_R[o, o], U_E[beta][:, o],
-                                               2 * ERI[o, :, o, o] + 2 * ERI[o, o, o, :].swapaxes(1, 3)
-                                               - ERI[o, :, o, o].swapaxes(2, 3)
-                                               - ERI[o, o, :, o].swapaxes(1, 2).swapaxes(2, 3))
+                    # d2E/dR dE: the skeleton mixed derivative plus the electric-field response (U_E) coupled to the
+                    # nuclear skeleton derivatives F_R and S_R.
+                    d2E = 2 * oe.contract('ii->', dH_dE_dR[o, o])
+                    d2E += 2 * oe.contract('pi,pi->', U_E[beta][:, o], F_R[:, o] + F_R[o, :].T)
+                    d2E -= 2 * oe.contract('pi,pj,ij->', U_E[beta][:, o], S_R[:, o], F[o, o])
+                    d2E -= 2 * oe.contract('pj,ip,ij->', U_E[beta][:, o], S_R[o, :], F[o, o])
+                    d2E -= 2 * oe.contract('ij,ij->', S_R[o, o], dH_dE[beta][o, o])
+                    d2E -= 2 * oe.contract('ij,ki,kj->', S_R[o, o], U_E[beta][o, o], F[o, o])
+                    d2E -= 2 * oe.contract('ij,kj,ik->', S_R[o, o], U_E[beta][o, o], F[o, o])
+                    d2E -= 2 * oe.contract('ij,pk,ipjk->', S_R[o, o], U_E[beta][:, o],
+                                           2 * ERI[o, :, o, o] + 2 * ERI[o, o, o, :].swapaxes(1, 3)
+                                           - ERI[o, :, o, o].swapaxes(2, 3)
+                                           - ERI[o, o, :, o].swapaxes(1, 2).swapaxes(2, 3))
+                    # The electronic APT is d mu_beta/dR = -d2E/(dR dE_beta).
+                    APT[lambda_alpha][beta] = -d2E
 
         geom, mass, elem, Z, uniq = self.H.molecule.to_arrays()
         N = np.zeros((3 * natom, 3))
@@ -117,64 +95,25 @@ class analytic_derivative(AnalyticDerivative):
             [e * a_0^{-1}].
         """
         m = self._setup_mo_basis()
-        C, nbf, no, nv = m.C, m.nbf, m.no, m.nv
-        f_, o_, v_, t_ = m.f_, m.o_, m.v_, m.t_
-        o, v, t = m.o, m.v, m.t
-        C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
-        h, ERI, F, mints = m.h, m.ERI, m.F, m.mints
+        v_ = m.v_
+        o = m.o
+        natom, atoms = m.natom, m.atoms
 
         kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        A = kernel_R.A
-
-        # Collect nuclear derivative integrals and build CPHF B vectors for all 3*natom directions.
-        S_nuc = np.zeros((3 * natom, nbf, nbf))
-        F_alpha_nuc = np.zeros((3 * natom, nbf, nbf))
-        half_S = []
-
+        U_R, half_S = [], []
         for N1 in atoms:
-            T_d1 = mints.mo_oei_deriv1('KINETIC', N1, C_p4, C_p4)
-            V_d1 = mints.mo_oei_deriv1('POTENTIAL', N1, C_p4, C_p4)
-            S_d1 = mints.mo_oei_deriv1('OVERLAP', N1, C_p4, C_p4)
-            ERI_d1 = mints.mo_tei_deriv1(N1, C_p4, C_p4, C_p4, C_p4)
-            half_S_d1 = mints.mo_overlap_half_deriv1('LEFT', N1, C_p4, C_p4)
+            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=N1)
+            U_R.extend(self._solve_cphf(m, kernel_R, skeleton_R.F, skeleton_R.S, orbitals))
+            half_S.extend(skeleton_R.half_S)
 
-            for a in range(3):
-                T_d1[a] = T_d1[a].np
-                V_d1[a] = V_d1[a].np
-                S_d1[a] = S_d1[a].np
-                ERI_d1[a] = ERI_d1[a].np
-                ERI_d1[a] = ERI_d1[a].swapaxes(1, 2)
-                half_S_d1[a] = half_S_d1[a].np
-
-                h_d1 = T_d1[a] + V_d1[a]
-                F_d1 = h_d1 + oe.contract('piqi->pq', 2 * ERI_d1[a][:, o, :, o] - ERI_d1[a].swapaxes(2, 3)[:, o, :, o])
-
-                k = 3 * N1 + a
-                S_nuc[k] = S_d1[a]
-                F_alpha_nuc[k] = F_d1
-                half_S.append(half_S_d1[a])
-
-        U_R = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
-
+        # Vector-potential response, from Im dH/dA = -nabla.
         kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
-        A_elec = kernel_A.A
-
-        # Collect nabla (velocity-gauge) integrals and build CPHF B vectors for 3 field directions.
-        mu_elec_AO = mints.ao_nabla()
-        F_alpha_mom = np.zeros((3, nbf, nbf))
-        for a in range(3):
-            mu_elec_AO[a] = -mu_elec_AO[a].np
-            mu_elec = oe.contract('mp,mn,nq->pq', np.conjugate(C), mu_elec_AO[a], C)
-            # +nabla: the negative of Im dH/dA = -nabla (hamiltonian.py); the tensor contraction carries the
-            # compensating sign.
-            F_alpha_mom[a] = -mu_elec
-
-        U_E = self._solve_cphf(m, kernel_A, F_alpha_mom, orbitals=orbitals)
+        U_A = self._solve_cphf(m, kernel_A, self._skeleton_derivatives(m, 'F_mom').F, orbitals=orbitals)
 
         APT_HF = np.zeros((natom * 3, 3))
         for lambda_alpha in range(3 * natom):
             for beta in range(3):
-                APT_HF[lambda_alpha][beta] += 2 * oe.contract("em,em", U_E[beta][v_, o],
+                APT_HF[lambda_alpha][beta] += 2 * oe.contract("em,em", U_A[beta][v_, o],
                                                                U_R[lambda_alpha][v_, o]
                                                                + half_S[lambda_alpha][o, v_].T)
 
@@ -187,7 +126,8 @@ class analytic_derivative(AnalyticDerivative):
             for beta in range(3):
                 N[lambd_alpha][beta] += Z[lambd] * delta_ab[alpha, beta]
 
-        return -2 * APT_HF + N
+        # Overlap prefactor 2 (lgoi_hf_vcd/theory.tex, line 117).
+        return 2 * APT_HF + N
 
 
 
@@ -208,11 +148,9 @@ class analytic_derivative(AnalyticDerivative):
         E_MP2, t2 = wfn_MP2.solve_MP2()
 
         m = self._setup_mo_basis()
-        C, nbf, no, nv = m.C, m.nbf, m.no, m.nv
-        f_, o_, v_, t_ = m.f_, m.o_, m.v_, m.t_
-        o, v, t = m.o, m.v, m.t
-        C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
-        h, ERI, F, mints = m.h, m.ERI, m.F, m.mints
+        o_, v_ = m.o_, m.v_
+        o = m.o
+        natom, atoms = m.natom, m.atoms
 
         APT_HF   = np.zeros((natom * 3, 3))
         APT_1    = np.zeros((natom * 3, 3))
@@ -230,36 +168,13 @@ class analytic_derivative(AnalyticDerivative):
         # Vector-potential (nabla) CPHF: vectorized over 3 directions.       #
         # ------------------------------------------------------------------ #
         kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
-        A_mom = kernel_A.A
-
-        nabla_AO = mints.ao_nabla()
-        F_alpha_mom = np.zeros((3, nbf, nbf))
-        for b in range(3):
-            nabla_AO[b] = -nabla_AO[b].np
-            mu_nabla = oe.contract('mp,mn,nq->pq', np.conjugate(C), nabla_AO[b], C)
-            # +nabla: the negative of Im dH/dA = -nabla (hamiltonian.py); the tensor contraction carries the
-            # compensating sign.
-            F_alpha_mom[b] = -mu_nabla
-
-        U_A = self._solve_cphf(m, kernel_A, F_alpha_mom, orbitals=orbitals)
+        skeleton_A = self._skeleton_derivatives(m, 'F_mom')
+        U_A = self._solve_cphf(m, kernel_A, skeleton_A.F, orbitals=orbitals)
 
         dT2_dA = []
         for b in range(3):
-            U_a = U_A[b]
-            h_core = -F_alpha_mom[b]  # the code's operator, -nabla
-
-            df_dA = np.zeros((nbf, nbf))
-            df_dA[o, o] -= h_core[o, o].copy()
-            df_dA[o, o] += U_a[o, o] * self.wfn.eps[o].reshape(-1, 1) - U_a[o, o].swapaxes(0, 1) * self.wfn.eps[o]
-            df_dA[o, o] += oe.contract('em,iejm->ij', U_a[v, o], A_mom.swapaxes(1, 2)[o, v, o, o])
-            df_dA[v, v] -= h_core[v, v].copy()
-            df_dA[v, v] += U_a[v, v] * self.wfn.eps[v].reshape(-1, 1) - U_a[v, v].swapaxes(0, 1) * self.wfn.eps[v]
-            df_dA[v, v] += oe.contract('em,aebm->ab', U_a[v, o], A_mom.swapaxes(1, 2)[v, v, v, o])
-
-            dERI_dA  = oe.contract('tr,pqts->pqrs', U_a[:, t], ERI[t, t, :, t])
-            dERI_dA += oe.contract('ts,pqrt->pqrs', U_a[:, t], ERI[t, t, t, :])
-            dERI_dA -= oe.contract('tp,tqrs->pqrs', U_a[:, t], ERI[:, t, t, t])
-            dERI_dA -= oe.contract('tq,ptrs->pqrs', U_a[:, t], ERI[t, :, t, t])
+            df_dA = self._fock_derivative(m, kernel_A, U_A[b], skeleton_A.F[b])
+            dERI_dA = self._eri_derivative(m, kernel_A, U_A[b])
 
             dt2_dA = dERI_dA.copy().swapaxes(0, 2).swapaxes(1, 3)[o_, o_, v_, v_]
             dt2_dA += oe.contract('ac,ijcb->ijab', df_dA[v_, v_], t2)
@@ -274,67 +189,18 @@ class analytic_derivative(AnalyticDerivative):
         # Nuclear CPHF: vectorized over all 3*natom displacements.           #
         # ------------------------------------------------------------------ #
         kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        A = kernel_R.A
 
-        npert_nuc = 3 * natom
-        S_nuc = np.zeros((npert_nuc, nbf, nbf))
-        F_alpha_nuc = np.zeros((npert_nuc, nbf, nbf))
-        h_core_nuc = []
-        ERI_core_nuc = []
-        half_S = []
-
+        # One atom at a time, so the skeleton two-electron derivatives of only one atom are held.
         for N1 in atoms:
-            T_core = mints.mo_oei_deriv1('KINETIC', N1, C_p4, C_p4)
-            V_core = mints.mo_oei_deriv1('POTENTIAL', N1, C_p4, C_p4)
-            S_core = mints.mo_oei_deriv1('OVERLAP', N1, C_p4, C_p4)
-            ERI_core = mints.mo_tei_deriv1(N1, C_p4, C_p4, C_p4, C_p4)
-            half_S_core = mints.mo_overlap_half_deriv1('LEFT', N1, C_p4, C_p4)
-
+            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=N1)
+            U_R_atom = self._solve_cphf(m, kernel_R, skeleton_R.F, skeleton_R.S, orbitals)
             for a in range(3):
-                T_core[a] = T_core[a].np
-                V_core[a] = V_core[a].np
-                S_core[a] = S_core[a].np
-                ERI_core[a] = ERI_core[a].np
-                ERI_core[a] = ERI_core[a].swapaxes(1, 2)
-                half_S_core[a] = half_S_core[a].np
+                U_R = U_R_atom[a]
+                half_S_core_a = skeleton_R.half_S[a]
+                lambda_alpha = 3 * N1 + a
 
-                h_core = T_core[a] + V_core[a]
-                F_core = h_core + oe.contract('piqi->pq', 2 * ERI_core[a][:, o, :, o] - ERI_core[a].swapaxes(2, 3)[:, o, :, o])
-
-                k = 3 * N1 + a
-                S_nuc[k] = S_core[a]
-                F_alpha_nuc[k] = F_core
-                h_core_nuc.append(h_core)
-                ERI_core_nuc.append(ERI_core[a])
-                half_S.append(half_S_core[a])
-
-        U_R_list = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
-
-        for N1 in atoms:
-            for a in range(3):
-                k = 3 * N1 + a
-                U_R = U_R_list[k]
-                F_core = F_alpha_nuc[k]
-                S_core_a = S_nuc[k]
-                ERI_core_a = ERI_core_nuc[k]
-                half_S_core_a = half_S[k]
-                lambda_alpha = k
-
-                df_dR = np.zeros((nbf, nbf))
-                df_dR[o, o] += F_core[o, o].copy()
-                df_dR[o, o] += U_R[o, o] * self.wfn.eps[o].reshape(-1, 1) + U_R[o, o].swapaxes(0, 1) * self.wfn.eps[o]
-                df_dR[o, o] += oe.contract('em,iejm->ij', U_R[v, o], A.swapaxes(1, 2)[o, v, o, o])
-                df_dR[o, o] -= 0.5 * oe.contract('mn,imjn->ij', S_core_a[o, o], A.swapaxes(1, 2)[o, o, o, o])
-                df_dR[v, v] += F_core[v, v].copy()
-                df_dR[v, v] += U_R[v, v] * self.wfn.eps[v].reshape(-1, 1) + U_R[v, v].swapaxes(0, 1) * self.wfn.eps[v]
-                df_dR[v, v] += oe.contract('em,aebm->ab', U_R[v, o], A.swapaxes(1, 2)[v, v, v, o])
-                df_dR[v, v] -= 0.5 * oe.contract('mn,ambn->ab', S_core_a[o, o], A.swapaxes(1, 2)[v, o, v, o])
-
-                dERI_dR = ERI_core_a.copy()
-                dERI_dR += oe.contract('tp,tqrs->pqrs', U_R[:, t], ERI[:, t, t, t])
-                dERI_dR += oe.contract('tq,ptrs->pqrs', U_R[:, t], ERI[t, :, t, t])
-                dERI_dR += oe.contract('tr,pqts->pqrs', U_R[:, t], ERI[t, t, :, t])
-                dERI_dR += oe.contract('ts,pqrt->pqrs', U_R[:, t], ERI[t, t, t, :])
+                df_dR = self._fock_derivative(m, kernel_R, U_R, skeleton_R.F[a], skeleton_R.S[a])
+                dERI_dR = self._eri_derivative(m, kernel_R, U_R, skeleton_R.ERI[a])
 
                 dt2_dR = dERI_dR.copy()[o_, o_, v_, v_]
                 dt2_dR -= oe.contract('kjab,ik->ijab', t2, df_dR[o_, o_])
@@ -398,7 +264,8 @@ class analytic_derivative(AnalyticDerivative):
                 Nuc[lambd_alpha][beta] += Z[lambd] * delta_ab[alpha, beta]
 
         APT_corr = APT_HF + APT_1 + APT_2 + APT_3 + APT_4 + APT_Norm
-        return -2 * APT_corr + Nuc
+        # Overlap prefactor 2 (lgoi_hf_vcd/theory.tex, line 117).
+        return 2 * APT_corr + Nuc
 
 
 
@@ -419,11 +286,10 @@ class analytic_derivative(AnalyticDerivative):
         E_CID, t2 = wfn_CID.solve_CID()
 
         m = self._setup_mo_basis()
-        C, nbf, no, nv = m.C, m.nbf, m.no, m.nv
-        f_, o_, v_, t_ = m.f_, m.o_, m.v_, m.t_
-        o, v, t = m.o, m.v, m.t
-        C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
-        h, ERI, F, mints = m.h, m.ERI, m.F, m.mints
+        o_, v_, t_ = m.o_, m.v_, m.t_
+        o = m.o
+        natom, atoms = m.natom, m.atoms
+        ERI, F = m.ERI, m.F
         Nuc_Gradient = self.H.molecule.nuclear_repulsion_energy_deriv1().np
 
         APT_HF   = np.zeros((natom * 3, 3))
@@ -462,33 +328,16 @@ class analytic_derivative(AnalyticDerivative):
         D_pqrs = D_pqrs[t_, t_, t_, t_]
 
         kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
-        A_mom = kernel_A.A
-
-        nabla_AO_raw = mints.ao_nabla()
-        nabla_AO = [-nabla_AO_raw[a].np for a in range(3)]
+        skeleton_A = self._skeleton_derivatives(m, 'F_mom')
+        U_A_solved = self._solve_cphf(m, kernel_A, skeleton_A.F, orbitals=orbitals)
 
         for a in range(3):
-            mu_nabla = oe.contract('mp,mn,nq->pq', np.conjugate(C), nabla_AO[a], C)
-            h_core = mu_nabla
-            # +nabla: the negative of Im dH/dA = -nabla (hamiltonian.py); the tensor contraction carries the
-            # compensating sign.
-            U_a = self._solve_cphf(m, kernel_A, [-mu_nabla], orbitals=orbitals)[0]
-
-            df_dA = np.zeros((nbf, nbf))
-            df_dA[o, o] -= h_core[o, o].copy()
-            df_dA[o, o] += U_a[o, o] * self.wfn.eps[o].reshape(-1, 1) - U_a[o, o].swapaxes(0, 1) * self.wfn.eps[o]
-            df_dA[o, o] += oe.contract('em,iejm->ij', U_a[v, o], A_mom.swapaxes(1, 2)[o, v, o, o])
-            df_dA[v, v] -= h_core[v, v].copy()
-            df_dA[v, v] += U_a[v, v] * self.wfn.eps[v].reshape(-1, 1) - U_a[v, v].swapaxes(0, 1) * self.wfn.eps[v]
-            df_dA[v, v] += oe.contract('em,aebm->ab', U_a[v, o], A_mom.swapaxes(1, 2)[v, v, v, o])
-
-            dERI_dA  = oe.contract('tr,pqts->pqrs', U_a[:, t], ERI[t, t, :, t])
-            dERI_dA += oe.contract('ts,pqrt->pqrs', U_a[:, t], ERI[t, t, t, :])
-            dERI_dA -= oe.contract('tp,tqrs->pqrs', U_a[:, t], ERI[:, t, t, t])
-            dERI_dA -= oe.contract('tq,ptrs->pqrs', U_a[:, t], ERI[t, :, t, t])
+            U_a = U_A_solved[a]
+            df_dA = self._fock_derivative(m, kernel_A, U_a, skeleton_A.F[a])
+            dERI_dA = self._eri_derivative(m, kernel_A, U_a)
 
             dE_dA = oe.contract('pq,pq->', df_dA[t_, t_], D_pq) + oe.contract('pqrs,pqrs->', dERI_dA[t_, t_, t_, t_], D_pqrs)
-            dE_dA_HF = 2 * oe.contract('ii->', h_core[o, o])
+            dE_dA_HF = 2 * oe.contract('ii->', skeleton_A.F[a][o, o])
 
             dt2_dA = -dE_dA * t2
             dt2_dA += oe.contract('ac,ijcb->ijab', df_dA[v_, v_], t2)
@@ -574,42 +423,17 @@ class analytic_derivative(AnalyticDerivative):
             U_A.append(U_a)
 
         kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        A = kernel_R.A
 
         for N1 in atoms:
-            T_core = mints.mo_oei_deriv1('KINETIC', N1, C_p4, C_p4)
-            V_core = mints.mo_oei_deriv1('POTENTIAL', N1, C_p4, C_p4)
-            S_core = mints.mo_oei_deriv1('OVERLAP', N1, C_p4, C_p4)
-            ERI_core = mints.mo_tei_deriv1(N1, C_p4, C_p4, C_p4, C_p4)
-            half_S_core = mints.mo_overlap_half_deriv1('LEFT', N1, C_p4, C_p4)
+            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=N1)
+            S_core, ERI_core, half_S_core = skeleton_R.S, skeleton_R.ERI, skeleton_R.half_S
+            U_R_atom = self._solve_cphf(m, kernel_R, skeleton_R.F, S_core, orbitals)
 
             for a in range(3):
-                T_core[a] = T_core[a].np
-                V_core[a] = V_core[a].np
-                S_core[a] = S_core[a].np
-                ERI_core[a] = ERI_core[a].np
-                ERI_core[a] = ERI_core[a].swapaxes(1, 2)
-                half_S_core[a] = half_S_core[a].np
-
-                h_core = T_core[a] + V_core[a]
-                F_core = h_core + oe.contract('piqi->pq', 2 * ERI_core[a][:, o, :, o] - ERI_core[a].swapaxes(2, 3)[:, o, :, o])
-                U_R = self._solve_cphf(m, kernel_R, [F_core], [S_core[a]], orbitals)[0]
-
-                df_dR = np.zeros((nbf, nbf))
-                df_dR[o, o] += F_core[o, o].copy()
-                df_dR[o, o] += U_R[o, o] * self.wfn.eps[o].reshape(-1, 1) + U_R[o, o].swapaxes(0, 1) * self.wfn.eps[o]
-                df_dR[o, o] += oe.contract('em,iejm->ij', U_R[v, o], A.swapaxes(1, 2)[o, v, o, o])
-                df_dR[o, o] -= 0.5 * oe.contract('mn,imjn->ij', S_core[a][o, o], A.swapaxes(1, 2)[o, o, o, o])
-                df_dR[v, v] += F_core[v, v].copy()
-                df_dR[v, v] += U_R[v, v] * self.wfn.eps[v].reshape(-1, 1) + U_R[v, v].swapaxes(0, 1) * self.wfn.eps[v]
-                df_dR[v, v] += oe.contract('em,aebm->ab', U_R[v, o], A.swapaxes(1, 2)[v, v, v, o])
-                df_dR[v, v] -= 0.5 * oe.contract('mn,ambn->ab', S_core[a][o, o], A.swapaxes(1, 2)[v, o, v, o])
-
-                dERI_dR = ERI_core[a].copy()
-                dERI_dR += oe.contract('tp,tqrs->pqrs', U_R[:, t], ERI[:, t, t, t])
-                dERI_dR += oe.contract('tq,ptrs->pqrs', U_R[:, t], ERI[t, :, t, t])
-                dERI_dR += oe.contract('tr,pqts->pqrs', U_R[:, t], ERI[t, t, :, t])
-                dERI_dR += oe.contract('ts,pqrt->pqrs', U_R[:, t], ERI[t, t, t, :])
+                h_core = skeleton_R.h[a]
+                U_R = U_R_atom[a]
+                df_dR = self._fock_derivative(m, kernel_R, U_R, skeleton_R.F[a], S_core[a])
+                dERI_dR = self._eri_derivative(m, kernel_R, U_R, ERI_core[a])
 
                 dE_dR = oe.contract('pq,pq->', df_dR[t_, t_], D_pq) + oe.contract('pqrs,pqrs->', dERI_dR[t_, t_, t_, t_], D_pqrs)
                 dE_dR_HF = 2 * oe.contract('ii->', h_core[o, o])
@@ -746,7 +570,8 @@ class analytic_derivative(AnalyticDerivative):
                 Nuc[lambd_alpha][beta] += Z[lambd] * delta_ab[alpha, beta]
 
         APT_total = APT_HF + APT_DD + APT_Norm
-        return -2 * APT_total + Nuc
+        # Overlap prefactor 2 (lgoi_hf_vcd/theory.tex, line 117).
+        return 2 * APT_total + Nuc
 
 
 
@@ -767,11 +592,10 @@ class analytic_derivative(AnalyticDerivative):
         E_CISD, t1, t2 = wfn_CISD.solve_CISD()
 
         m = self._setup_mo_basis()
-        C, nbf, no, nv = m.C, m.nbf, m.no, m.nv
-        f_, o_, v_, t_ = m.f_, m.o_, m.v_, m.t_
-        o, v, t = m.o, m.v, m.t
-        C_p4, natom, atoms = m.C_p4, m.natom, m.atoms
-        h, ERI, F, mints = m.h, m.ERI, m.F, m.mints
+        o_, v_, t_ = m.o_, m.v_, m.t_
+        o = m.o
+        natom, atoms = m.natom, m.atoms
+        ERI, F = m.ERI, m.F
         Nuc_Gradient = self.H.molecule.nuclear_repulsion_energy_deriv1().np
 
         APT_HF   = np.zeros((natom * 3, 3))
@@ -821,41 +645,19 @@ class analytic_derivative(AnalyticDerivative):
         D_pqrs = D_pqrs[t_, t_, t_, t_]
 
         kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
-        A_mom = kernel_A.A
-
-        nabla_AO_raw = mints.ao_nabla()
-        F_alpha_mom = np.zeros((3, nbf, nbf))
-        for a in range(3):
-            nabla_AO_a = -nabla_AO_raw[a].np
-            mu_nabla = oe.contract('mp,mn,nq->pq', np.conjugate(C), nabla_AO_a, C)
-            # +nabla: the negative of Im dH/dA = -nabla (hamiltonian.py); the tensor contraction carries the
-            # compensating sign.
-            F_alpha_mom[a] = -mu_nabla
-
-        U_A = self._solve_cphf(m, kernel_A, F_alpha_mom, orbitals=orbitals)
+        skeleton_A = self._skeleton_derivatives(m, 'F_mom')
+        U_A = self._solve_cphf(m, kernel_A, skeleton_A.F, orbitals=orbitals)
 
         dT1_dA = []
         dT2_dA = []
 
         for a in range(3):
-            h_core = -F_alpha_mom[a]  # the code's operator, -nabla
             U_a = U_A[a]
-
-            df_dA = np.zeros((nbf, nbf))
-            df_dA[o, o] -= h_core[o, o].copy()
-            df_dA[o, o] += U_a[o, o] * self.wfn.eps[o].reshape(-1, 1) - U_a[o, o].swapaxes(0, 1) * self.wfn.eps[o]
-            df_dA[o, o] += oe.contract('em,iejm->ij', U_a[v, o], A_mom.swapaxes(1, 2)[o, v, o, o])
-            df_dA[v, v] -= h_core[v, v].copy()
-            df_dA[v, v] += U_a[v, v] * self.wfn.eps[v].reshape(-1, 1) - U_a[v, v].swapaxes(0, 1) * self.wfn.eps[v]
-            df_dA[v, v] += oe.contract('em,aebm->ab', U_a[v, o], A_mom.swapaxes(1, 2)[v, v, v, o])
-
-            dERI_dA  = oe.contract('tr,pqts->pqrs', U_a[:, t], ERI[t, t, :, t])
-            dERI_dA += oe.contract('ts,pqrt->pqrs', U_a[:, t], ERI[t, t, t, :])
-            dERI_dA -= oe.contract('tp,tqrs->pqrs', U_a[:, t], ERI[:, t, t, t])
-            dERI_dA -= oe.contract('tq,ptrs->pqrs', U_a[:, t], ERI[t, :, t, t])
+            df_dA = self._fock_derivative(m, kernel_A, U_a, skeleton_A.F[a])
+            dERI_dA = self._eri_derivative(m, kernel_A, U_a)
 
             dE_dA = oe.contract('pq,pq->', df_dA[t_, t_], D_pq) + oe.contract('pqrs,pqrs->', dERI_dA[t_, t_, t_, t_], D_pqrs)
-            dE_dA_HF = 2 * oe.contract('ii->', h_core[o, o])
+            dE_dA_HF = 2 * oe.contract('ii->', skeleton_A.F[a][o, o])
 
             dt1_dA = -dE_dA * t1
             dt1_dA -= oe.contract('ji,ja->ia', df_dA[o_, o_], t1)
@@ -984,67 +786,20 @@ class analytic_derivative(AnalyticDerivative):
             dT2_dA.append(dt2_dA)
 
         kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        A = kernel_R.A
 
-        npert_nuc = 3 * natom
-        S_nuc = np.zeros((npert_nuc, nbf, nbf))
-        F_alpha_nuc = np.zeros((npert_nuc, nbf, nbf))
-        h_core_store = []
-        ERI_core_store = []
-        half_S_core_store = []
-
+        # One atom at a time, so the skeleton two-electron derivatives of only one atom are held.
         for N1 in atoms:
-            T_core = mints.mo_oei_deriv1('KINETIC', N1, C_p4, C_p4)
-            V_core = mints.mo_oei_deriv1('POTENTIAL', N1, C_p4, C_p4)
-            S_arr = mints.mo_oei_deriv1('OVERLAP', N1, C_p4, C_p4)
-            ERI_arr = mints.mo_tei_deriv1(N1, C_p4, C_p4, C_p4, C_p4)
-            half_S_arr = mints.mo_overlap_half_deriv1('LEFT', N1, C_p4, C_p4)
-
+            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=N1)
+            U_R_atom = self._solve_cphf(m, kernel_R, skeleton_R.F, skeleton_R.S, orbitals)
             for a in range(3):
-                k = 3 * N1 + a
-                T_core[a] = T_core[a].np
-                V_core[a] = V_core[a].np
-                S_arr[a] = S_arr[a].np
-                ERI_arr[a] = ERI_arr[a].np
-                ERI_arr[a] = ERI_arr[a].swapaxes(1, 2)
-                half_S_arr[a] = half_S_arr[a].np
+                U_R = U_R_atom[a]
+                h_core = skeleton_R.h[a]
+                S_core_a = skeleton_R.S[a]
+                ERI_core_a = skeleton_R.ERI[a]
+                half_S_core_a = skeleton_R.half_S[a]
 
-                h_core = T_core[a] + V_core[a]
-                F_core = h_core + oe.contract('piqi->pq', 2 * ERI_arr[a][:, o, :, o] - ERI_arr[a].swapaxes(2, 3)[:, o, :, o])
-
-                S_nuc[k] = S_arr[a]
-                F_alpha_nuc[k] = F_core
-                h_core_store.append(h_core)
-                ERI_core_store.append(ERI_arr[a].copy())
-                half_S_core_store.append(half_S_arr[a])
-
-        U_R_list = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
-
-        for N1 in atoms:
-            for a in range(3):
-                k = 3 * N1 + a
-                U_R = U_R_list[k]
-                h_core = h_core_store[k]
-                F_core = F_alpha_nuc[k]
-                S_core_a = S_nuc[k]
-                ERI_core_a = ERI_core_store[k]
-                half_S_core_a = half_S_core_store[k]
-
-                df_dR = np.zeros((nbf, nbf))
-                df_dR[o, o] += F_core[o, o].copy()
-                df_dR[o, o] += U_R[o, o] * self.wfn.eps[o].reshape(-1, 1) + U_R[o, o].swapaxes(0, 1) * self.wfn.eps[o]
-                df_dR[o, o] += oe.contract('em,iejm->ij', U_R[v, o], A.swapaxes(1, 2)[o, v, o, o])
-                df_dR[o, o] -= 0.5 * oe.contract('mn,imjn->ij', S_core_a[o, o], A.swapaxes(1, 2)[o, o, o, o])
-                df_dR[v, v] += F_core[v, v].copy()
-                df_dR[v, v] += U_R[v, v] * self.wfn.eps[v].reshape(-1, 1) + U_R[v, v].swapaxes(0, 1) * self.wfn.eps[v]
-                df_dR[v, v] += oe.contract('em,aebm->ab', U_R[v, o], A.swapaxes(1, 2)[v, v, v, o])
-                df_dR[v, v] -= 0.5 * oe.contract('mn,ambn->ab', S_core_a[o, o], A.swapaxes(1, 2)[v, o, v, o])
-
-                dERI_dR = ERI_core_a.copy()
-                dERI_dR += oe.contract('tp,tqrs->pqrs', U_R[:, t], ERI[:, t, t, t])
-                dERI_dR += oe.contract('tq,ptrs->pqrs', U_R[:, t], ERI[t, :, t, t])
-                dERI_dR += oe.contract('tr,pqts->pqrs', U_R[:, t], ERI[t, t, :, t])
-                dERI_dR += oe.contract('ts,pqrt->pqrs', U_R[:, t], ERI[t, t, t, :])
+                df_dR = self._fock_derivative(m, kernel_R, U_R, skeleton_R.F[a], S_core_a)
+                dERI_dR = self._eri_derivative(m, kernel_R, U_R, ERI_core_a)
 
                 dE_dR = oe.contract('pq,pq->', df_dR[t_, t_], D_pq) + oe.contract('pqrs,pqrs->', dERI_dR[t_, t_, t_, t_], D_pqrs)
                 dE_dR_HF = 2 * oe.contract('ii->', h_core[o, o])
@@ -1301,4 +1056,5 @@ class analytic_derivative(AnalyticDerivative):
                 Nuc[lambd_alpha][beta] += Z[lambd] * delta_ab[alpha, beta]
 
         APT_total = APT_HF + APT_S0 + APT_0S + APT_SS + APT_DS + APT_SD + APT_DD + APT_Norm
-        return -2 * APT_total + Nuc
+        # Overlap prefactor 2 (lgoi_hf_vcd/theory.tex, line 117).
+        return 2 * APT_total + Nuc

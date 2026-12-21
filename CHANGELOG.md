@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   core on/off).
 
 ### Changed
+- Analytic routines build their perturbation derivatives from three shared
+  builders in `analytic_base.py`: `_skeleton_derivatives` (dH/d alpha for nuclear
+  position, electric and magnetic fields, vector potential, nuclear momentum),
+  `_fock_derivative` and `_eri_derivative`. Every F^alpha is now the physical
+  dH/d alpha, so the compensating signs in the LG and VG APT contractions are
+  gone. Nuclear responses in the AATs and VG APTs are solved one atom at a time.
+  Results unchanged (140 tensors).
 - Every analytic CPHF solve (RHF/MP2/CID/CISD AATs and VG APTs, the RHF DO AAT,
   the LG APT, both Hessians) goes through one solver,
   `AnalyticDerivative._solve_cphf(m, kernel, F_alpha_all, S_alpha_all, orbitals)`,

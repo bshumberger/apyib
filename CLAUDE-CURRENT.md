@@ -30,8 +30,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       (`~/Documents/Notes/general_hessian/general_hessian_theory.tex`, eq:cphf_general and its real/imaginary
       specializations); every solve moved onto it; oracle: tensors unchanged. Done 2026-12-21, uncommitted.
       Found along the way (not fixed, for the user):
-      - The LG electric field and the vector potential feed CPHF the negative of dH/d alpha (hamiltonian.py:
-        dH/dE = -mu, Im dH/dA = -nabla); the tensor contractions compensate (e.g. `-2 * APT_HF`). Sign cleanup, B/C.
+      - (Fixed in B) The LG electric field and the vector potential fed CPHF the negative of dH/d alpha.
       - `compute_RHF_Hessian_opt` crashes with frozen core (its ERI covers active orbitals only, F shape 7 vs 6 on
         H2O/STO-3G). Untested; relevant to stage G.
 - [ ] TO-DO (2026-12-21): `freq.py:232` still tests `if PS == None:`, a name removed in d7453e0 (left behind when the
@@ -45,7 +44,11 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
   PS-DO rotational strengths: analytic 23.103, -26.321, 10.746, -7.953, 0.321, 116.573 = Titouan's magnitudes to all
   digits, opposite sign; FD reproduces the user's `outdata_G1G2_AAT_biggrid_neggamma.log` PS-DO column. Input for
   stage H; the formula still goes into the notes first.
-- [ ] B. Shared response builders, one per perturbation (replaces the copied nuclear/field blocks).
+- [x] B. Shared response builders (`_skeleton_derivatives`, `_fock_derivative`, `_eri_derivative` in
+      `analytic_base.py`) replace the copied nuclear/field blocks in every analytic routine; F^alpha is the physical
+      dH/d alpha everywhere, so the compensating signs are gone (LG APT = -d2E/dR dE; VG APT = 2*APT + N). Oracle: all
+      140 tensors unchanged (worst 5.8e-11, the known canonical optimized Hessian rounding). test_032: 38 tests, builder
+      mutations 14/14 caught. Done 2026-12-21 14:10, uncommitted.
 - [ ] C. RHF `AnalyticTensor`: AAT and VG APT in one routine, both gauges, electronic/nuclear split; `vcd.py`.
 - [ ] D-F. MP2, CID, CISD onto `AnalyticTensor`.
 - [ ] G. LG APT and the Hessians (measure, then rename or drop).
