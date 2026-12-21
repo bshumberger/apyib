@@ -63,9 +63,25 @@ def test_displaced_states_gradient():
     E, C, basis, T = _finite_difference(_parameters('MP2')).compute_displaced_states('geom', 0.0001)
     gradient = apyib.fin_diff.central_difference(E[0], E[1], 0.0001)
     assert np.max(np.abs(gradient - _psi4_gradient('MP2'))) < 1e-7
+    # Nuclear displacements of a real calculation stay real: no complex arithmetic is introduced.
+    assert E.dtype == np.float64
     nbf = 7
     assert [c.shape for c in C[0] + C[1]] == [(nbf, nbf)] * 18
     assert [b.nbf() for b in basis[0] + basis[1]] == [nbf] * 18
+
+
+def test_displaced_states_magnetic_field():
+    # In a magnetic field the Hamiltonian, and so the energy array, is complex. The Hamiltonian stays Hermitian, so
+    # the SCF energy Tr[D(H + F)]/2 is real and its imaginary part must be rounding only. A closed-shell energy is even
+    # in the field (time reversal), so the + and - steps give the same energy.
+    E, C, basis, T = _finite_difference(_parameters('RHF')).compute_displaced_states('F_mag', 0.001)
+    assert E.dtype == np.complex128
+    assert E.shape == (2, 3)
+    assert np.max(np.abs(E.imag)) < 1e-12
+    assert np.max(np.abs(E[0] - E[1])) < 1e-10
+    # The field must really enter: the displaced orbitals carry an imaginary part.
+    assert all(c.dtype == np.complex128 for c in C[0] + C[1])
+    assert min(np.max(np.abs(c.imag)) for c in C[0] + C[1]) > 1e-6
 
 
 @pytest.mark.parametrize('method', ['RHF', 'CISD'])

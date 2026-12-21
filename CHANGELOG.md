@@ -98,6 +98,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The minimum is now Python 3.11; CI tests 3.11 and 3.12.
 
 ### Fixed
+- `finite_difference.compute_displaced_states` stored the total energies in a
+  real array, dropping the imaginary part of a complex energy (magnetic field,
+  nuclear momentum) with a ComplexWarning. The array now takes the energies'
+  own type: real for a real calculation, complex otherwise.
 - The basis-free phase-space coupling Gamma had the opposite sign to Tao et al.,
   JCP 162, 144111 (2025), Eq. 33: the Theta p and Theta L integrals were
   transposed before antisymmetrizing. Gamma now satisfies the translation and

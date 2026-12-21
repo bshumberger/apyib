@@ -2,6 +2,17 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 -- Displaced-state energies keep their type (branch `consolidate-fd-tensors`)
+
+- `fin_diff.compute_displaced_states`: energies collected in lists and returned as `np.array(E)` instead of filling a
+  preallocated real array. Real calculations give float64, complex ones complex128 (Im kept).
+- test_030: `test_displaced_states_gradient` asserts float64; new `test_displaced_states_magnetic_field` (RHF, field
+  steps) asserts complex128, |Im E| < 1e-12 (Hermitian Hamiltonian), E(+H) = E(-H) (time reversal), complex orbitals.
+  Mutation: the old real array and a forced complex type are each caught.
+- Measured: H2O/STO-3G in a 1e-3 field, Im E is 1e-20 to 4e-20 for RHF, MP2, CID.
+- User's script `apyib_input.py` (outside the repo): +M/2 conversion, `M_PS = I_PS + J`, and the three removed calls
+  replaced by `compute_energy_derivative`.
+
 ## 2026-12-18 17:00 -- Gamma sign fixed (branch `consolidate-fd-tensors`)
 
 - `integrals.py`: removed the Theta p and Theta L transposes ("to match Titouan") in `compute_phase_space_coupling`;

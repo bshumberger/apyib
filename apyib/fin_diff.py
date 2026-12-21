@@ -282,13 +282,16 @@ class finite_difference(object):
         Returns
         -------
         E : ndarray, shape (2, n)
-            Total energies at the + (row 0) and - (row 1) steps.
+            Total energies at the + (row 0) and - (row 1) steps. Real for a real calculation; complex when the
+            displaced Hamiltonian is complex (a magnetic field or nuclear momentum), with the imaginary part kept.
         C, basis, T : (list, list)
             (+ steps, - steps) lists of MO coefficients, basis sets, and amplitude lists, indexed by component.
         """
         # phase_corrected_energy aligns the MO phases of each displaced wavefunction with the reference.
         n = count_components(self.parameters, key)
-        E = np.zeros((2, n))
+        # The energies are collected first so the array takes their type: preallocating a real array would drop the
+        # imaginary part of a complex energy, and a complex one would make every real calculation complex.
+        E = [[None] * n, [None] * n]
         C, basis, T = ([[None] * n, [None] * n] for _ in range(3))
         for s, sign in enumerate((+1, -1)):
             for component in range(n):
@@ -296,7 +299,7 @@ class finite_difference(object):
                 E_list, T[s][component], C[s][component], basis[s][component] = phase_corrected_energy(
                     displaced, self.unperturbed_basis, self.unperturbed_C)
                 E[s][component] = total_energy(E_list)
-        return E, C, basis, T
+        return np.array(E), C, basis, T
 
     def compute_displaced_wavefunctions(self, perturbation, nuc_pert_strength, field_pert_strength):
         """Compute the displaced wavefunctions for a finite-difference atomic tensor.
