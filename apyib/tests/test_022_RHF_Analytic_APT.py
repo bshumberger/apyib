@@ -163,8 +163,9 @@ def test_rhf_analytic_apt_nh3_6_31Gd_canonical_VG():
     print(E_tot)
 
     # Compute analytic AATs using apyib.
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    apt = analytic_derivative.compute_RHF_APTs_VG(orbitals='canonical')
+    analytic_tensor = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL)
+    apt_electronic, apt_nuclear = analytic_tensor.compute_tensor(orbitals='canonical')
+    apt = apt_electronic + apt_nuclear
     print(apt)
 
     assert(np.max(np.abs(apt-apt_ref)) < 1e-6)
@@ -218,8 +219,9 @@ def test_rhf_analytic_apt_nh3_6_31Gd_noncanonical_VG():
     print(E_tot)
 
     # Compute analytic AATs using apyib.
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    apt = analytic_derivative.compute_RHF_APTs_VG(orbitals='non-canonical')
+    analytic_tensor = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL)
+    apt_electronic, apt_nuclear = analytic_tensor.compute_tensor(orbitals='non-canonical')
+    apt = apt_electronic + apt_nuclear
     print(apt)
 
     assert(np.max(np.abs(apt-apt_ref)) < 1e-6)

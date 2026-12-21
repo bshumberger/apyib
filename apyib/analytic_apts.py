@@ -10,7 +10,7 @@ from apyib.utils import solve_general_DIIS
 
 
 class analytic_derivative(AnalyticDerivative):
-    """Analytic atomic polar tensors for RHF wavefunctions."""
+    """Analytic atomic polar tensors: length gauge for RHF, velocity gauge for MP2, CID, and CISD (RHF: analytic_tensors.AnalyticTensor)."""
 
 
 
@@ -77,57 +77,6 @@ class analytic_derivative(AnalyticDerivative):
                 N[lambd_alpha][beta] += Z[lambd] * delta_ab[alpha, beta]
 
         return APT + N
-
-
-
-    def compute_RHF_APTs_VG(self, orbitals='non-canonical'):
-        """Compute analytic RHF atomic polar tensors in the velocity gauge.
-
-        Parameters
-        ----------
-        orbitals : {'non-canonical', 'canonical'}, optional
-            Orbital convention (default ``'non-canonical'``).
-
-        Returns
-        -------
-        APT : ndarray, shape (3*natom, 3)
-            Velocity-gauge atomic polar tensor ``-i * dp_beta / dR_alpha``
-            [e * a_0^{-1}].
-        """
-        m = self._setup_mo_basis()
-        v_ = m.v_
-        o = m.o
-        natom, atoms = m.natom, m.atoms
-
-        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        U_R, half_S = [], []
-        for N1 in atoms:
-            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=N1)
-            U_R.extend(self._solve_cphf(m, kernel_R, skeleton_R.F, skeleton_R.S, orbitals))
-            half_S.extend(skeleton_R.half_S)
-
-        # Vector-potential response, from Im dH/dA = -nabla.
-        kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
-        U_A = self._solve_cphf(m, kernel_A, self._skeleton_derivatives(m, 'F_mom').F, orbitals=orbitals)
-
-        APT_HF = np.zeros((natom * 3, 3))
-        for lambda_alpha in range(3 * natom):
-            for beta in range(3):
-                APT_HF[lambda_alpha][beta] += 2 * oe.contract("em,em", U_A[beta][v_, o],
-                                                               U_R[lambda_alpha][v_, o]
-                                                               + half_S[lambda_alpha][o, v_].T)
-
-        geom, mass, elem, Z, uniq = self.H.molecule.to_arrays()
-        N = np.zeros((3 * natom, 3))
-        delta_ab = np.eye(3)
-        for lambd_alpha in range(3 * natom):
-            alpha = lambd_alpha % 3
-            lambd = lambd_alpha // 3
-            for beta in range(3):
-                N[lambd_alpha][beta] += Z[lambd] * delta_ab[alpha, beta]
-
-        # Overlap prefactor 2 (lgoi_hf_vcd/theory.tex, line 117).
-        return 2 * APT_HF + N
 
 
 

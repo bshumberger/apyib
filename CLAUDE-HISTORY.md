@@ -2,6 +2,24 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 -- Nuclear magnetic moment in E_nuc (branch `analytic-cphf`, user-approved)
+
+- `hamiltonian.py`: with `P_nuc` and `F_mag` set, `E_nuc -= m^n . B`, m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A, R_O
+  the magnetic gauge origin.
+- `test_031`: `test_nuclear_magnetic_moment_energy` (hand value, either perturbation alone, origin on the atom).
+- `test_030`: `test_ps_AAT` expects the recorded electronic values plus the derived Z/(2M) eps R.
+
+## 2026-12-21 15:02 -- Stage C: AnalyticTensor for RHF (branch `analytic-cphf`)
+
+- New `analytic_tensors.py`: `AnalyticTensor(parameters, perturbation)`, `compute_tensor(normalization, orbitals,
+  gauge)` returning `(electronic, nuclear)`; distributed origin solves the magnetic response once per atom and has
+  zero nuclear part; raises for VG APT + distributed origin, unknown gauge/normalization, non-RHF methods.
+- Removed `compute_RHF_AATs`, `compute_RHF_DO_AATs` (analytic_aats.py) and `compute_RHF_APTs_VG` (analytic_apts.py).
+- `vcd.py`: `compute_distributed_origin_term(geom, APT)`; both routines take `AAT_electronic, AAT_nuclear`;
+  `compute_vcd_from_input` takes `gauge`.
+- Tests 018, 022, 023 moved onto `AnalyticTensor` (same expected values); new `test_033_analytic_tensors.py`.
+- README and CLAUDE.md examples updated.
+
 ## 2026-12-21 14:10 -- Stage B: shared response builders, physical signs (branch `analytic-cphf`)
 
 - `analytic_base.py`: `_skeleton_derivatives(m, key, atom=None, origin=None)` returns F, and for `geom` also h, S,

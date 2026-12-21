@@ -146,14 +146,29 @@ def test_momentum_Hessian():
     assert np.max(np.abs(W - momentum_Hessian_ref)) < 1e-6
 
 
+def _ps_AAT_nuclear_term(parameters):
+    # d m^n_beta / dP_A alpha = Z_A/(2 M_A) eps[alpha, beta, gamma] R_A gamma (Duston et al. 2024, Eq. 58), from the
+    # -m^n . B term of the nuclear energy; R from the common origin.
+    molecule = psi4.geometry(parameters['geom'])
+    R = np.array(molecule.geometry().np)
+    Z = np.array([molecule.Z(A) for A in range(molecule.natom())])
+    M = apyib.integrals.compute_nuclear_masses(molecule)
+    return np.einsum('abg,l,lg->lab', apyib.perturbations.LEVI_CIVITA, Z / (2 * M), R).reshape(-1, 3)
+
+
 def test_ps_AAT():
-    I = compute_energy_derivative(_phase_space_parameters('common-origin'), PHASE_SPACE_AAT, (0.01, 0.001))
-    assert np.max(np.abs(I - ps_AAT_ref)) < 1e-7
+    # ps_AAT_ref is the electronic part (recorded before the -m^n . B term existed); the nuclear part is derived.
+    parameters = _phase_space_parameters('common-origin')
+    I = compute_energy_derivative(parameters, PHASE_SPACE_AAT, (0.01, 0.001))
+    nuclear = _ps_AAT_nuclear_term(parameters)
+    assert np.max(np.abs(nuclear)) > 1e-4
+    assert np.max(np.abs(I - (ps_AAT_ref + nuclear))) < 1e-7
 
 
 def test_ps_DO_AAT():
     # The distributed origin moves the magnetic gauge origin onto the atom whose momentum is stepped; it changes the
-    # tensor (the two references differ by ~1e-4), so a run that silently kept the common origin would fail here.
+    # tensor (the two references differ by ~1e-4), so a run that silently kept the common origin would fail here. The
+    # nuclear part is zero: atom A's moment is measured from atom A.
     I_DO = compute_energy_derivative(_phase_space_parameters('distributed-origin'), PHASE_SPACE_AAT, (0.01, 0.001),
                                      distributed_origin=True)
     assert np.max(np.abs(ps_DO_AAT_ref - ps_AAT_ref)) > 1e-5

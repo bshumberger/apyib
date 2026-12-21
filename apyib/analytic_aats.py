@@ -12,48 +12,7 @@ from apyib.utils import solve_general_DIIS
 
 
 class analytic_derivative(AnalyticDerivative):
-    """Analytic atomic axial tensors for RHF, MP2, CID, and CISD wavefunctions."""
-
-
-
-    def compute_RHF_AATs(self, orbitals='non-canonical'):
-        """Compute analytic RHF atomic axial tensors.
-
-        Parameters
-        ----------
-        orbitals : {'non-canonical', 'canonical'}, optional
-            Orbital convention (default ``'non-canonical'``).
-
-        Returns
-        -------
-        AAT_HF : ndarray, shape (3*natom, 3)
-            Hartree-Fock contribution to the AAT ``dI_beta / dR_alpha`` [a.u.].
-        """
-        m = self._setup_mo_basis()
-        v_ = m.v_
-        o = m.o
-        natom, atoms = m.natom, m.atoms
-
-        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        F_alpha_nuc, S_nuc, half_S = [], [], []
-        for atom in atoms:
-            skeleton = self._skeleton_derivatives(m, 'geom', atom=atom)
-            F_alpha_nuc.extend(skeleton.F)
-            S_nuc.extend(skeleton.S)
-            half_S.extend(skeleton.half_S)
-        U_R = self._solve_cphf(m, kernel_R, F_alpha_nuc, S_nuc, orbitals)
-
-        kernel_H = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mag'])
-        U_H = self._solve_cphf(m, kernel_H, self._skeleton_derivatives(m, 'F_mag').F, orbitals=orbitals)
-
-        AAT_HF = np.zeros((natom * 3, 3))
-        for lambda_alpha in range(3 * natom):
-            for beta in range(3):
-                AAT_HF[lambda_alpha][beta] += 2 * oe.contract("em,em", U_H[beta][v_, o],
-                                                               U_R[lambda_alpha][v_, o]
-                                                               + half_S[lambda_alpha][o, v_].T)
-
-        return AAT_HF
+    """Analytic atomic axial tensors for MP2, CID, and CISD wavefunctions (RHF: analytic_tensors.AnalyticTensor)."""
 
 
 
@@ -1233,66 +1192,3 @@ class analytic_derivative(AnalyticDerivative):
         AAT = AAT_HF + AAT_DD + AAT_Norm
 
         return AAT
-
-
-
-    def compute_RHF_DO_AATs(self, orbitals='non-canonical'):
-        """Compute analytic RHF AATs using the distributed-origin gauge.
-
-        Parameters
-        ----------
-        orbitals : {'non-canonical', 'canonical'}, optional
-            Orbital convention (default ``'non-canonical'``).
-
-        Returns
-        -------
-        ndarray, shape (3*natom, 3)
-            Distributed-origin RHF AAT ``dI_beta / dR_alpha`` [a.u.].
-        """
-        m = self._setup_mo_basis()
-        v_ = m.v_
-        o = m.o
-        natom, atoms = m.natom, m.atoms
-        Nuc_Gradient = self.H.molecule.nuclear_repulsion_energy_deriv1().np
-
-        # Set up the Hessian.
-        Hessian = np.zeros((natom * 3, natom * 3))
-
-        # Set up the atomic axial tensor.
-        AAT = np.zeros((natom * 3, 3))
-
-        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        U_R, half_S = [], []
-        for N1 in atoms:
-            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=N1)
-            U_R.extend(self._solve_cphf(m, kernel_R, skeleton_R.F, skeleton_R.S, orbitals))
-            half_S.extend(skeleton_R.half_S)
-
-        # The magnetic response with the gauge origin on each atom: U_H[A][beta].
-        kernel_H = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mag'])
-        geom_bohr = np.array(self.H.molecule.geometry().np)
-        U_H = [self._solve_cphf(m, kernel_H, self._skeleton_derivatives(m, 'F_mag', origin=geom_bohr[A]).F,
-                                orbitals=orbitals)
-               for A in range(natom)]
-
-        # Setting up the AATs.
-        AAT_HF = np.zeros((natom * 3, 3))
-
-        # Compute AATs using atom-centered magnetic field solutions.
-        for lambda_alpha in range(3 * natom):
-            A = lambda_alpha // 3  # atom index for this row
-            for beta in range(3):
-                # Use U_H[A][beta] — the CPHF solution with origin at atom A.
-                AAT_HF[lambda_alpha][beta] += 2 * oe.contract("em,em", U_H[A][beta][v_, o], U_R[lambda_alpha][v_, o] + half_S[lambda_alpha][o, v_].T)
-
-        AAT = AAT_HF
-
-        return AAT
-
-
-
-
-
-
-
-

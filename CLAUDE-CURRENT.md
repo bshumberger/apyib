@@ -49,7 +49,30 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       dH/d alpha everywhere, so the compensating signs are gone (LG APT = -d2E/dR dE; VG APT = 2*APT + N). Oracle: all
       140 tensors unchanged (worst 5.8e-11, the known canonical optimized Hessian rounding). test_032: 38 tests, builder
       mutations 14/14 caught. Done 2026-12-21 14:10, uncommitted.
-- [ ] C. RHF `AnalyticTensor`: AAT and VG APT in one routine, both gauges, electronic/nuclear split; `vcd.py`.
+- [x] C. `analytic_tensors.AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals, gauge)`
+      for RHF, returning electronic and nuclear parts; replaces `compute_RHF_AATs`, `compute_RHF_DO_AATs`,
+      `compute_RHF_APTs_VG` (identical to 1e-16). `vcd.py` takes `AAT_electronic, AAT_nuclear` (and `gauge` in
+      `compute_vcd_from_input`, applying Stephens 1987 Eq. 26); LGOI is common-origin only (Eq. 30, user-confirmed).
+      test_033 (13 tests), mutations 13/13. Done 2026-12-21 15:02; committed with the -m^n . B term below.
+- [ ] TO-DO (2026-12-21): `FiniteDifferenceTensor.compute_nuclear_term` ignores `parameters['gauge_origin']`: with
+      the magnetic origin moved, its electronic part follows the new origin but its nuclear part stays at the
+      coordinate origin (for H2O, rows of the atom at the origin get 0.286 instead of 0). Fix: measure R from the
+      gauge origin when one is set, plus a test. Found writing test_033.
+- [x] 2026-12-21 (user-approved): `E_nuc` gains -m^n . B, m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston 2024,
+      Eq. 49), when both `P_nuc` and `F_mag` are set. The finite-difference PHASE_SPACE_AAT now includes Duston's nuclear
+      part Z/(2M) eps R (Eq. 58); times +M/2 that is Stephens's J. Distributed origin: zero. Tests in 031 (by hand) and
+      030 (recorded electronic + derived nuclear); mutations 5/5. Uncommitted.
+      **Consequence:** scripts that add J to the +M/2-converted finite-difference phase-space AAT now count it twice:
+      `~/Documents/Projects/phase_space_VCD/initial_hf_testing/apyib_input.py` (`M_PS = I_PS + J`) and
+      `analytic_ps_aat/ps_vcd.py`. Fixed 2026-12-21 at the user's request: `apyib_input.py` uses `M_PS = I_PS` and
+      `AnalyticTensor` for the BO AATs; `ps_vcd.py` adds J to the analytic phase-space AAT only. Not rerun.
+- Decision (user, 2026-12-21): the nuclear-part partition stays as is. Energy-derivative routines carry it in the
+  differenced total energy (E_nuc, T_nuc); the overlap tensors (AAT, VG APT) take it from exact formulas and return it
+  separately. No vector-potential nuclear term in the regular Hamiltonian (P = 0 there, so it would vanish).
+- [ ] Open (2026-12-21): no nuclear counterpart for the vector potential. The nuclei would get -sum_A Z_A/M_A A . P_A,
+      bilinear in P and A; only a phase-space VG APT (mixed P-A derivative) would see it. Add it if one is built.
+- [ ] TO-DO (2026-12-21): user scripts outside the repo that call `compute_RHF_AATs` / `compute_RHF_APTs_VG` or
+      `vcd.compute_vcd_from_input(Hessian, APT, I)` need the new calls (`AnalyticTensor`, and `I, J`).
 - [ ] D-F. MP2, CID, CISD onto `AnalyticTensor`.
 - [ ] G. LG APT and the Hessians (measure, then rename or drop).
 - [ ] H. Phase space: momentum Hessian onto the shared solver; analytic phase-space AAT d2E/dP dB (derive in the

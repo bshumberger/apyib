@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `analytic_tensors.AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals, gauge)`:
+  analytic RHF AAT (common or distributed origin) and VG APT, returning electronic
+  and nuclear parts, like `FiniteDifferenceTensor`. Covered by
+  `test_033_analytic_tensors.py`.
+- `vcd.compute_distributed_origin_term(geom, APT)`: (1/4) eps Y P, referring a
+  distributed-origin AAT to the coordinate origin (Stephens 1987, Eq. 26).
 - `perturbations.ORBITAL_RESPONSE`: how each perturbed parameter enters the CPHF
   equations (`OrbitalResponse`: `imaginary`, `basis_dependent`). Covered by
   `test_032_cphf.py`.
@@ -48,6 +54,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   core on/off).
 
 ### Changed
+- `Hamiltonian.E_nuc` includes the nuclear magnetic moment in the magnetic field,
+  -m^n . B with m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston et al. 2024,
+  Eq. 49), when both `P_nuc` and `F_mag` are set. The finite-difference
+  phase-space AAT therefore includes its nuclear part Z/(2M) eps R (Eq. 58).
+- `vcd.compute_vcd_from_input(Hessian, APT, AAT_electronic, AAT_nuclear, gauge)`
+  and `compute_LGOI_vcd_from_input(Hessian, APT_LG, APT_VG, AAT_electronic,
+  AAT_nuclear)` take the nuclear AAT instead of building the common-origin one
+  themselves; `gauge='distributed-origin'` refers the AAT to the coordinate origin.
 - Analytic routines build their perturbation derivatives from three shared
   builders in `analytic_base.py`: `_skeleton_derivatives` (dH/d alpha for nuclear
   position, electric and magnetic fields, vector potential, nuclear momentum),
@@ -96,6 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collects displaced wavefunctions. Results are bit-for-bit unchanged.
 
 ### Removed
+- `analytic_aats.compute_RHF_AATs`, `compute_RHF_DO_AATs`, and
+  `analytic_apts.compute_RHF_APTs_VG`, replaced by `AnalyticTensor`.
 - `parallel._hessian_worker` and `parallel._apt_worker` (replaced by the general driver).
 - `parameters['hamiltonian']` and `parameters['ps_formulation']`, and the atomic-orbital phase-space formulation (`ps_ao_locality_factor(w)`),
   archived in `attic/phase_space_atomic_orbital.py`.

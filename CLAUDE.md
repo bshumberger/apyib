@@ -61,7 +61,7 @@ parameters = {
 | Module | Class/Function | Purpose |
 |---|---|---|
 | `config.py` | `validate_parameters()` | Validates the `parameters` dict: checks required keys, rejects unknown methods, fills optional keys with defaults |
-| `hamiltonian.py` | `Hamiltonian` | Builds AO integrals (T, V, S, ERI) via Psi4 MintsHelper; handles the field perturbations (`F_el`, `F_mag`, `F_mom`) and the nuclear momentum `P_nuc`, which adds `-i P.Gamma/M` to `V` and sets `T_nuc = P^2/2M` |
+| `hamiltonian.py` | `Hamiltonian` | Builds AO integrals (T, V, S, ERI) via Psi4 MintsHelper; handles the field perturbations (`F_el`, `F_mag`, `F_mom`) and the nuclear momentum `P_nuc`, which adds `-i P.Gamma/M` to `V` and sets `T_nuc = P^2/2M`. `E_nuc` is the nuclear potential energy: repulsion, `-mu^n.F` (Psi4), and with both `P_nuc` and `F_mag` set, `-m^n.B`, m^n = sum Z/(2M) (R - R_O) x P (Duston 2024, Eq. 49) |
 | `hf_wfn.py` | `hf_wfn` | RHF SCF with DIIS; stores `C` (MO coefficients) and `eps` (orbital energies) |
 | `mp2_wfn.py` | `mp2_wfn` | MP2 energy and amplitudes (spatial and spin-orbital bases) |
 | `ci_wfn.py` | `ci_wfn` | CID and CISD iterative solvers with DIIS |
@@ -73,11 +73,12 @@ parameters = {
 | `parallel.py` | `compute_parallel_tensor()` | `compute_parallel_tensor(parameters, perturbation, ...)` runs the displaced SCFs and then the element contractions of an AAT or VG APT in spawned pools, returning electronic and nuclear parts. Energy derivatives run in parallel through `compute_energy_derivative(..., num_processes=n)` |
 | `analytic_base.py` | `AnalyticDerivative` | Base class for all analytic derivative objects: runs one RHF SCF on construction, provides `_setup_mo_basis()`, `_build_cphf_kernel(m, response)` (orbital Hessian A' or A'', shared by kind), `_solve_cphf(m, kernel, F_alpha_all, S_alpha_all, orbitals)`, the one CPHF solver every analytic routine uses, and the response builders around it: `_skeleton_derivatives(m, key, atom, origin)` (dH/d alpha for `geom`, `F_el`, `F_mag`, `F_mom`, `P_nuc`, with physical signs), `_fock_derivative` and `_eri_derivative` |
 | `analytic_hessian.py` | `analytic_derivative(AnalyticDerivative)` | Analytic nuclear Hessian for RHF wavefunctions (two implementations: `compute_RHF_Hessian` and `compute_RHF_Hessian_opt`) |
-| `analytic_aats.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic axial tensors (magnetic field response) for RHF, MP2, CID, CISD |
-| `analytic_apts.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic polar tensors in length gauge (LG) and velocity gauge (VG) for RHF, MP2, CID, CISD |
+| `analytic_tensors.py` | `AnalyticTensor(AnalyticDerivative)` | Analytic counterpart of `FiniteDifferenceTensor`: `AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals, gauge)` returns the electronic and nuclear parts of the AAT (`MAGNETIC_FIELD`, common or distributed origin) or VG APT (`VECTOR_POTENTIAL`). RHF only so far |
+| `analytic_aats.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic axial tensors (magnetic field response) for MP2, CID, CISD |
+| `analytic_apts.py` | `analytic_derivative(AnalyticDerivative)` | Analytic atomic polar tensors in length gauge (LG, RHF) and velocity gauge (VG, MP2, CID, CISD) |
 | `ps_analytic_hessian.py` | `analytic_derivative` | Phase-space momentum Hessian for kinetic-energy-weighted frequencies; builds Gamma itself via `integrals.compute_phase_space_coupling` (agrees with finite difference to ~1e-7 on H2O/STO-3G) |
 | `freq.py` | `frequency` | Computes vibrational frequencies from position and/or momentum Hessians |
-| `vcd.py` | `vcd` | Combines Hessian + APTs + AATs to produce VCD spectral intensities |
+| `vcd.py` | `vcd`, `compute_distributed_origin_term()` | Combines Hessian + APTs + AATs (electronic and nuclear parts) to produce VCD spectral intensities; `compute_vcd_from_input(..., gauge)` refers a distributed-origin AAT to the coordinate origin with (1/4) eps Y P (Stephens 1987, Eqs. 26 and 31). The LGOI routine is common-origin only: the distributed-origin rotational strength has no origin dependence to remove (Eq. 30) |
 | `integrals.py` | `one_electron_integral()`, `compute_phase_space_coupling()`, `compute_nuclear_masses()` | Manual (non-Psi4) computation of AO integrals (overlap, dipole, nabla, angular momentum, kinetic, potential); the basis-free phase-space coupling Gamma (Tao et al., JCP 162, 144111 (2025)) on a Psi4 DFT grid, returned as `PhaseSpaceCoupling` |
 | `utils.py` | — | DIIS solvers, MO/SO integral transforms (`compute_F_MO`, `compute_ERI_MO`, `compute_F_SO`, `compute_ERI_SO`), MO overlap and phase correction for finite differences, `total_energy()`, `get_slices()`, `line_shape()` (standalone Lorentzian broadening helper for users plotting spectra) |
 
@@ -95,13 +96,13 @@ Hessian = hess.compute_RHF_Hessian(orbitals='non-canonical')
 apts = apyib.analytic_apts.analytic_derivative(parameters)
 P_LG = apts.compute_RHF_APTs_LG(orbitals='non-canonical')
 
-# 4. Analytic AATs
-aats = apyib.analytic_aats.analytic_derivative(parameters)
-I = aats.compute_RHF_AATs(orbitals='non-canonical')
+# 4. Analytic AATs, electronic and nuclear parts (gauge='common-origin' or 'distributed-origin')
+aats = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.MAGNETIC_FIELD)
+I, J = aats.compute_tensor(orbitals='non-canonical')
 
-# 5. VCD spectrum
+# 5. VCD spectrum (pass gauge='distributed-origin' with a distributed-origin AAT)
 vcd = apyib.vcd.vcd(parameters)
-w, D_rr, R_rl = vcd.compute_vcd_from_input(Hessian, P_LG, I)
+w, D_rr, R_rl = vcd.compute_vcd_from_input(Hessian, P_LG, I, J)
 ```
 
 ### Spin-Orbital vs. Spatial-Orbital
@@ -262,7 +263,7 @@ a CC-specific branch rather than reusing that expression.
 Velocity-gauge (VG) atomic polar tensors are available for RHF, MP2, CID, and CISD via two
 independent routes, which agree to ~3e-7 on H2O/STO-3G (finite-difference truncation limit):
 
-- **Analytic:** `analytic_apts.compute_RHF_APTs_VG(orbitals)`, and `compute_{MP2,CID,CISD}_APTs_VG(normalization, orbitals, print_level)`
+- **Analytic:** `analytic_tensors.AnalyticTensor(parameters, VECTOR_POTENTIAL).compute_tensor(orbitals=...)` for RHF, and `analytic_apts.compute_{MP2,CID,CISD}_APTs_VG(normalization, orbitals, print_level)`
 - **Finite difference:** `fin_diff_tensors.FiniteDifferenceTensor` with `perturbations.VECTOR_POTENTIAL`, driven by `fin_diff.compute_displaced_wavefunctions(VECTOR_POTENTIAL, nuc_pert_strength, field_pert_strength)`
 
 The momentum perturbation is applied in `hamiltonian.py` as `-1j * F_mom[alpha] * mints.ao_nabla()[alpha]`,
@@ -300,6 +301,8 @@ The generated unfactored residuals are kept in that test file as
 `_generated_lambda_singles` / `_generated_lambda_doubles`. They are the oracle for the
 factored implementation and share no algebra with it, so they are not dead code. That last test exists because DIIS extrapolates to where the error vector vanishes regardless of the step it is given, so a wrong update still reaches the right answer with DIIS on and diverges without it.
 
+The analytic RHF tensors are covered by `test_033_analytic_tensors.py`: the AAT and VG APT against finite difference (canonical and non-canonical, frozen core on and off), the distributed-origin AAT against finite differences with the origin on each atom, the exact origin shift I^common = I^DO + (1/4) eps Y P^VG (electronic and nuclear), the shift term by hand, `vcd.py` giving the same rotational strengths in both gauges, and the raises.
+
 Finite-difference AAT coverage lives in `test_011_AAT.py` (including the LU routes, for the VG APT too), `test_012_AAT_SO.py`, and `test_013_AAT_parallel.py`; `test_029_perturbations.py` checks the nuclear terms by hand.
 
 The energy-derivative driver is covered by `test_030_fin_diff_energy_derivatives.py`: stencil tests against a known quadratic energy (exact derivatives, including the distributed-origin rows), the displaced-state energies keeping their type (float64 for a real calculation, complex128 in a magnetic field with an imaginary part at rounding), `displace`, `EnergyDerivative` and the driver's errors, plus the nuclear gradient (driver and displaced states) against Psi4, the magnetic-field gradient (zero by time reversal), the momentum Hessian against the analytic one, and recorded regression values for the phase-space AATs (no independent route exists for those).
@@ -314,7 +317,7 @@ the common and a displaced origin, vector potential, nuclear momentum); the nucl
 derivatives; `_fock_derivative` against the complex formula (and its occupied-virtual block vanishing);
 `_eri_derivative` against the complex formula for an arbitrary U; and the builders' raises.
 
-The phase-space Hamiltonian is covered by `test_031_phase_space_hamiltonian.py`: nuclear masses and `T_nuc` against literature masses, the `-i P.Gamma/M` term in `V`, zero momentum leaving `V` untouched, and Gamma's antisymmetry, Gamma-tilde relation, and three sum rules: `sum_A Gamma'_A = -nabla` (Eq. 30), `sum_A Gamma''_A = 0` (Eq. 31), and `sum_A R_A x Gamma_A = -r x nabla` (rigid rotation; Psi4's `ao_angular_momentum` is `-<m|r x nabla|n>`). Gamma carries the sign of the derivative coupling `<m|d/dR_A|n>`; converting the phase-space AAT `d<m>/dP` to Stephens's AAT takes `+M/2` (Duston et al., JCTC 20, 7904 (2024), Eq. 90 with Stephens, J. Phys. Chem. 91, 1712 (1987), Eqs. 8-9).
+The phase-space Hamiltonian is covered by `test_031_phase_space_hamiltonian.py`: nuclear masses and `T_nuc` against literature masses, the `-i P.Gamma/M` term in `V`, zero momentum leaving `V` untouched, and Gamma's antisymmetry, Gamma-tilde relation, and three sum rules: `sum_A Gamma'_A = -nabla` (Eq. 30), `sum_A Gamma''_A = 0` (Eq. 31), and `sum_A R_A x Gamma_A = -r x nabla` (rigid rotation; Psi4's `ao_angular_momentum` is `-<m|r x nabla|n>`); and the nuclear magnetic moment term `-m^n.B` in `E_nuc` by hand, vanishing with either P or B alone and measured from the gauge origin. Since that term, the finite-difference phase-space AAT carries Duston's nuclear part Z/(2M) eps R (Eq. 58), checked in test_030 as the recorded electronic values plus that derived term. Gamma carries the sign of the derivative coupling `<m|d/dR_A|n>`; converting the phase-space AAT `d<m>/dP` to Stephens's AAT takes `+M/2` (Duston et al., JCTC 20, 7904 (2024), Eq. 90 with Stephens, J. Phys. Chem. 91, 1712 (1987), Eqs. 8-9).
 
 **Phase space.** There is no phase-space switch: a nonzero `P_nuc` adds the coupling, like a field. The Gamma^2 term is left out, as in Tao et al., JCP 161, 204107 (2024), p. 4, for the basis-free Gamma. The atomic-orbital Gamma is archived in `attic/phase_space_atomic_orbital.py`.
 

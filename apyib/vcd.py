@@ -5,13 +5,43 @@ import numpy as np
 import opt_einsum as oe
 import scipy.linalg as la
 from apyib.utils import run_psi4
-from apyib.perturbations import compute_AAT_nuclear_term
+from apyib.perturbations import LEVI_CIVITA
 from apyib.utils import compute_F_SO
 from apyib.utils import compute_ERI_SO
 from apyib.hamiltonian import Hamiltonian
 from apyib.hf_wfn import hf_wfn
 from apyib.mp2_wfn import mp2_wfn
 from apyib.ci_wfn import ci_wfn
+
+GAUGES = ('common-origin', 'distributed-origin')
+
+
+
+def compute_distributed_origin_term(geom, APT):
+    """Compute the term that refers distributed-origin AATs to the coordinate origin.
+
+    Parameters
+    ----------
+    geom : ndarray, shape (natom, 3)
+        Nuclear positions (bohr): the distributed origins Y_lambda, measured from the coordinate origin.
+    APT : ndarray, shape (3 * natom, 3)
+        Atomic polar tensor, electronic plus nuclear.
+
+    Returns
+    -------
+    ndarray, shape (3 * natom, 3)
+        (1/4) sum_gamma,delta epsilon[beta, gamma, delta] Y[lambda, gamma] P[lambda alpha, delta].
+
+    Notes
+    -----
+    Stephens, J. Phys. Chem. 91, 1712 (1987), Eq. 26 with Eq. 31 (origins on the nuclei), in atomic units, for the
+    imaginary part the AATs here carry. Added to the distributed-origin AAT it gives the AAT whose rotational strength
+    is that of Eq. 31. With the nuclear part Z delta of P it reproduces the common-origin nuclear AAT.
+    """
+    natom = len(geom)
+    term = np.einsum('bgd,lg,lad->lab', LEVI_CIVITA, np.asarray(geom, dtype=float),
+                     np.asarray(APT, dtype=float).reshape(natom, 3, 3)) / 4
+    return term.reshape(3 * natom, 3)
 
 
 
@@ -36,10 +66,33 @@ class vcd(object):
 
 
 
-    def compute_vcd_from_input(self, Hessian, APT, AAT_elec):
+    def compute_vcd_from_input(self, Hessian, APT, AAT_electronic, AAT_nuclear, gauge='common-origin'):
+        """Compute frequencies, dipole strengths, and rotational strengths from the Hessian, APT, and AAT.
+
+        Parameters
+        ----------
+        Hessian : ndarray, shape (3 * natom, 3 * natom)
+            Nuclear Hessian [E_h / a_0^2].
+        APT : ndarray, shape (3 * natom, 3)
+            Atomic polar tensor, electronic plus nuclear.
+        AAT_electronic, AAT_nuclear : ndarray, shape (3 * natom, 3)
+            Electronic and nuclear parts of the AAT, as AnalyticTensor.compute_tensor or
+            FiniteDifferenceTensor.compute_tensor return them, in the gauge given.
+        gauge : {'common-origin', 'distributed-origin'}, optional
+            Gauge the AAT was computed in (default 'common-origin'). For 'distributed-origin' the AAT is referred to
+            the coordinate origin with compute_distributed_origin_term and this APT.
+
+        Returns
+        -------
+        w : ndarray
+            Frequencies [cm^-1].
+        D : ndarray
+            IR intensities [km/mol].
+        R : ndarray
+            Rotational strengths [esu^2 cm^2 10^44].
         """
-        Compute components for VCD spectral generation from user input.
-        """
+        if gauge not in GAUGES:
+            raise ValueError(f"Unknown gauge '{gauge}'; choose from {GAUGES}.")
         # Set up physical constants.
         _c = psi4.qcel.constants.get("speed of light in vacuum") # m/s
         _me = psi4.qcel.constants.get("electron mass") # kg
@@ -94,15 +147,13 @@ class vcd(object):
         #print("Length Gauge Atomic Polar Tensor (Normal Mode Basis):")
         #print(P_i.T)
 
-        # Compute the electronic component of the AATs [(e * h) / m_e].
-        I = AAT_elec.copy()
-
-        # Compute the nuclear component of the AATs [(e * h) / m_e].
-        geom, mass, elem, Z, uniq = self.molecule.to_arrays()
-        J = compute_AAT_nuclear_term(geom, Z)
+        # Electronic plus nuclear AAT [(e * h) / m_e]; a distributed-origin AAT referred to the coordinate origin.
+        M = AAT_electronic + AAT_nuclear
+        if gauge == 'distributed-origin':
+            geom = np.array(self.molecule.geometry().np)
+            M = M + compute_distributed_origin_term(geom, P)
 
         # Compute the AATs in the normal coordinate basis [(e * h) / m_e].
-        M = I + J
         M_i = M.T @ S
         #print("Atomic Axial Tensor (Normal Mode Basis):")
         #print(M_i.T)
@@ -124,9 +175,23 @@ class vcd(object):
 
 
 
-    def compute_LGOI_vcd_from_input(self, Hessian, APT_LG, APT_VG, AAT_elec):
-        """ 
-        Compute components for VCD spectral generation from user input.
+    def compute_LGOI_vcd_from_input(self, Hessian, APT_LG, APT_VG, AAT_electronic, AAT_nuclear):
+        """Compute length-gauge, velocity-gauge, and length-gauge origin-invariant (LGOI) VCD quantities.
+
+        Parameters
+        ----------
+        Hessian : ndarray, shape (3 * natom, 3 * natom)
+            Nuclear Hessian [E_h / a_0^2].
+        APT_LG, APT_VG : ndarray, shape (3 * natom, 3)
+            Length- and velocity-gauge atomic polar tensors, electronic plus nuclear.
+        AAT_electronic, AAT_nuclear : ndarray, shape (3 * natom, 3)
+            Electronic and nuclear parts of the common-origin AAT.
+
+        Notes
+        -----
+        Common origin only. The LGOI correction removes the dependence on the common origin; the distributed-origin
+        rotational strength has none to remove (Stephens, J. Phys. Chem. 91, 1712 (1987), Eq. 30), so the two are not
+        combined.
         """
         # Set up physical constants.
         _c = psi4.qcel.constants.get("speed of light in vacuum") # m/s
@@ -188,15 +253,10 @@ class vcd(object):
         #print("Velocity Gauge Atomic Polar Tensor (Normal Mode Basis):")
         #print(P_pi.T)
 
-        # Compute the electronic component of the AATs [(e * h) / m_e].
-        I = AAT_elec.copy()
-
-        # Compute the nuclear component of the AATs [(e * h) / m_e].
-        geom, mass, elem, Z, uniq = self.molecule.to_arrays()
-        J = compute_AAT_nuclear_term(geom, Z)
+        # Electronic plus nuclear AAT [(e * h) / m_e].
+        M = AAT_electronic + AAT_nuclear
 
         # Compute the AATs in the normal coordinate basis [(e * h) / m_e].
-        M = I + J 
         print("Total AAT (Cartesian Coordinate Basis):")
         print(M)
         M_i = M.T @ S 

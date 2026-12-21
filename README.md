@@ -69,13 +69,13 @@ Hessian = hess.compute_RHF_Hessian(orbitals='non-canonical')
 apts = apyib.analytic_apts.analytic_derivative(parameters)
 P_LG = apts.compute_RHF_APTs_LG(orbitals='non-canonical')
 
-# Analytic AATs
-aats = apyib.analytic_aats.analytic_derivative(parameters)
-I = aats.compute_RHF_AATs(orbitals='non-canonical')
+# Analytic AATs, electronic and nuclear parts
+aats = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.MAGNETIC_FIELD)
+I, J = aats.compute_tensor(orbitals='non-canonical')
 
 # VCD spectrum: returns frequencies (cm^-1), dipole strengths, rotational strengths
 vcd = apyib.vcd.vcd(parameters)
-frequencies, dipole_strengths, rotational_strengths = vcd.compute_vcd_from_input(Hessian, P_LG, I)
+frequencies, dipole_strengths, rotational_strengths = vcd.compute_vcd_from_input(Hessian, P_LG, I, J)
 ```
 
 The `parameters['method']` key selects the electronic structure level:
