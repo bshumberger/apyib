@@ -4,13 +4,12 @@ import numpy as np
 import opt_einsum as oe
 from apyib.analytic_base import AnalyticDerivative
 from apyib.perturbations import ORBITAL_RESPONSE
-from apyib.mp2_wfn import mp2_wfn
 from apyib.ci_wfn import ci_wfn
 from apyib.utils import solve_general_DIIS
 
 
 class analytic_derivative(AnalyticDerivative):
-    """Analytic atomic polar tensors: length gauge for RHF, velocity gauge for MP2, CID, and CISD (RHF: analytic_tensors.AnalyticTensor)."""
+    """Analytic atomic polar tensors: length gauge for RHF, velocity gauge for CID and CISD (RHF and MP2: analytic_tensors.AnalyticTensor)."""
 
 
 
@@ -77,144 +76,6 @@ class analytic_derivative(AnalyticDerivative):
                 N[lambd_alpha][beta] += Z[lambd] * delta_ab[alpha, beta]
 
         return APT + N
-
-
-
-    def compute_MP2_APTs_VG(self, normalization='full', orbitals='non-canonical', print_level=0):
-        """Compute analytic MP2 velocity-gauge atomic polar tensors.
-
-        Parameters
-        ----------
-        normalization : {'full', 'intermediate'}, optional
-        orbitals : {'non-canonical', 'canonical'}, optional
-        print_level : int, optional
-
-        Returns
-        -------
-        ndarray, shape (3*natom, 3)
-        """
-        wfn_MP2 = mp2_wfn(self.parameters, self.wfn)
-        E_MP2, t2 = wfn_MP2.solve_MP2()
-
-        m = self._setup_mo_basis()
-        o_, v_ = m.o_, m.v_
-        o = m.o
-        natom, atoms = m.natom, m.atoms
-
-        APT_HF   = np.zeros((natom * 3, 3))
-        APT_1    = np.zeros((natom * 3, 3))
-        APT_2    = np.zeros((natom * 3, 3))
-        APT_3    = np.zeros((natom * 3, 3))
-        APT_4    = np.zeros((natom * 3, 3))
-        APT_Norm = np.zeros((natom * 3, 3))
-
-        if normalization == 'intermediate':
-            N = 1
-        elif normalization == 'full':
-            N = 1 / np.sqrt(1 + oe.contract('ijab,ijab', t2, 2 * t2 - t2.swapaxes(2, 3)))
-
-        # ------------------------------------------------------------------ #
-        # Vector-potential (nabla) CPHF: vectorized over 3 directions.       #
-        # ------------------------------------------------------------------ #
-        kernel_A = self._build_cphf_kernel(m, ORBITAL_RESPONSE['F_mom'])
-        skeleton_A = self._skeleton_derivatives(m, 'F_mom')
-        U_A = self._solve_cphf(m, kernel_A, skeleton_A.F, orbitals=orbitals)
-
-        dT2_dA = []
-        for b in range(3):
-            df_dA = self._fock_derivative(m, kernel_A, U_A[b], skeleton_A.F[b])
-            dERI_dA = self._eri_derivative(m, kernel_A, U_A[b])
-
-            dt2_dA = dERI_dA.copy().swapaxes(0, 2).swapaxes(1, 3)[o_, o_, v_, v_]
-            dt2_dA += oe.contract('ac,ijcb->ijab', df_dA[v_, v_], t2)
-            dt2_dA += oe.contract('bc,ijac->ijab', df_dA[v_, v_], t2)
-            dt2_dA -= oe.contract('ki,kjab->ijab', df_dA[o_, o_], t2)
-            dt2_dA -= oe.contract('kj,ikab->ijab', df_dA[o_, o_], t2)
-            dt2_dA /= wfn_MP2.D_ijab
-
-            dT2_dA.append(dt2_dA)
-
-        # ------------------------------------------------------------------ #
-        # Nuclear CPHF: vectorized over all 3*natom displacements.           #
-        # ------------------------------------------------------------------ #
-        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-
-        # One atom at a time, so the skeleton two-electron derivatives of only one atom are held.
-        for N1 in atoms:
-            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=N1)
-            U_R_atom = self._solve_cphf(m, kernel_R, skeleton_R.F, skeleton_R.S, orbitals)
-            for a in range(3):
-                U_R = U_R_atom[a]
-                half_S_core_a = skeleton_R.half_S[a]
-                lambda_alpha = 3 * N1 + a
-
-                df_dR = self._fock_derivative(m, kernel_R, U_R, skeleton_R.F[a], skeleton_R.S[a])
-                dERI_dR = self._eri_derivative(m, kernel_R, U_R, skeleton_R.ERI[a])
-
-                dt2_dR = dERI_dR.copy()[o_, o_, v_, v_]
-                dt2_dR -= oe.contract('kjab,ik->ijab', t2, df_dR[o_, o_])
-                dt2_dR -= oe.contract('ikab,kj->ijab', t2, df_dR[o_, o_])
-                dt2_dR += oe.contract('ijcb,ac->ijab', t2, df_dR[v_, v_])
-                dt2_dR += oe.contract('ijac,cb->ijab', t2, df_dR[v_, v_])
-                dt2_dR /= wfn_MP2.D_ijab
-
-                N_R = -(1 / np.sqrt((1 + oe.contract('ijab,ijab', np.conjugate(t2), 2 * t2 - t2.swapaxes(2, 3)))**3))
-                N_R *= 0.5 * (oe.contract('ijab,ijab', np.conjugate(dt2_dR), 2 * t2 - t2.swapaxes(2, 3))
-                              + oe.contract('ijab,ijab', dt2_dR, np.conjugate(2 * t2 - t2.swapaxes(2, 3))))
-
-                for beta in range(3):
-                    if orbitals == 'canonical':
-                        APT_HF[lambda_alpha][beta] += N**2 * 2 * oe.contract("em,em", U_A[beta][v_, o], U_R[v_, o] + half_S_core_a[o, v_].T)
-
-                        APT_1[lambda_alpha][beta] += N**2 * oe.contract("ijab,ijab", 2 * dt2_dR - dt2_dR.swapaxes(2, 3), dT2_dA[beta])
-
-                        APT_2[lambda_alpha][beta] -= N**2 * 2.0 * oe.contract("ijab,kjab,ki", 2 * dt2_dR - dt2_dR.swapaxes(2, 3), t2, U_A[beta][o_, o_])
-                        APT_2[lambda_alpha][beta] += N**2 * 2.0 * oe.contract("ijab,ijcb,ac", 2 * dt2_dR - dt2_dR.swapaxes(2, 3), t2, U_A[beta][v_, v_])
-
-                        APT_3[lambda_alpha][beta] -= N**2 * 2.0 * oe.contract("klcd,mlcd,mk", 2 * dT2_dA[beta] - dT2_dA[beta].swapaxes(2, 3), t2, U_R[o_, o_] + half_S_core_a[o_, o_].T)
-                        APT_3[lambda_alpha][beta] += N**2 * 2.0 * oe.contract("klcd,kled,ce", 2 * dT2_dA[beta] - dT2_dA[beta].swapaxes(2, 3), t2, U_R[v_, v_] + half_S_core_a[v_, v_].T)
-
-                        APT_4[lambda_alpha][beta] += N**2 * 2.0 * oe.contract("ijab,kjab,km,im", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][o_, o], U_R[o_, o] + half_S_core_a[o, o_].T)
-                        APT_4[lambda_alpha][beta] += N**2 * 2.0 * oe.contract("ijab,ijcb,ec,ea", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][v_, v_], U_R[v_, v_] + half_S_core_a[v_, v_].T)
-                        APT_4[lambda_alpha][beta] += N**2 * 2.0 * oe.contract("ijab,ijab,em,em", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][v_, o], U_R[v_, o] + half_S_core_a[o, v_].T)
-                        APT_4[lambda_alpha][beta] -= N**2 * 2.0 * oe.contract("ijab,imab,ej,em", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][v_, o_], U_R[v_, o_] + half_S_core_a[o_, v_].T)
-                        APT_4[lambda_alpha][beta] -= N**2 * 2.0 * oe.contract("ijab,ijae,bm,em", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][v_, o], U_R[v_, o] + half_S_core_a[o, v_].T)
-
-                        if normalization == 'full':
-                            APT_Norm[lambda_alpha][beta] -= N * N_R * 2.0 * oe.contract("ijab,kjab,ki", 2 * t2 - t2.swapaxes(2, 3), t2, U_A[beta][o_, o_])
-                            APT_Norm[lambda_alpha][beta] += N * N_R * 2.0 * oe.contract("ijab,ijcb,ac", 2 * t2 - t2.swapaxes(2, 3), t2, U_A[beta][v_, v_])
-                            APT_Norm[lambda_alpha][beta] += N * N_R * 1.0 * oe.contract("ijab,ijab", 2 * t2 - t2.swapaxes(2, 3), dT2_dA[beta])
-
-                    if orbitals == 'non-canonical':
-                        APT_HF[lambda_alpha][beta] += N**2 * 2 * oe.contract("em,em", U_A[beta][v_, o], U_R[v_, o] + half_S_core_a[o, v_].T)
-
-                        APT_1[lambda_alpha][beta] += N**2 * oe.contract("ijab,ijab", 2 * dt2_dR - dt2_dR.swapaxes(2, 3), dT2_dA[beta])
-
-                        APT_2[lambda_alpha][beta] += 0
-
-                        APT_3[lambda_alpha][beta] -= N**2 * 2.0 * oe.contract("ijab,kjab,ki", 2 * dT2_dA[beta] - dT2_dA[beta].swapaxes(2, 3), t2, U_R[o_, o_] + half_S_core_a[o_, o_].T)
-                        APT_3[lambda_alpha][beta] += N**2 * 2.0 * oe.contract("ijab,ijcb,ac", 2 * dT2_dA[beta] - dT2_dA[beta].swapaxes(2, 3), t2, U_R[v_, v_] + half_S_core_a[v_, v_].T)
-
-                        APT_4[lambda_alpha][beta] += N**2 * 2.0 * oe.contract("ijab,kjab,km,im", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][o_, o], U_R[o_, o] + half_S_core_a[o, o_].T)
-                        APT_4[lambda_alpha][beta] += N**2 * 2.0 * oe.contract("ijab,ijab,em,em", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][v_, o], U_R[v_, o] + half_S_core_a[o, v_].T)
-                        APT_4[lambda_alpha][beta] -= N**2 * 2.0 * oe.contract("ijab,imab,ej,em", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][v_, o_], U_R[v_, o_] + half_S_core_a[o_, v_].T)
-                        APT_4[lambda_alpha][beta] -= N**2 * 2.0 * oe.contract("ijab,ijae,bm,em", t2, 2 * t2 - t2.swapaxes(2, 3), U_A[beta][v_, o], U_R[v_, o] + half_S_core_a[o, v_].T)
-
-                        if normalization == 'full':
-                            APT_Norm[lambda_alpha][beta] += N * N_R * 1.0 * oe.contract("ijab,ijab", 2 * t2 - t2.swapaxes(2, 3), dT2_dA[beta])
-
-        geom, mass, elem, Z, uniq = self.H.molecule.to_arrays()
-        Nuc = np.zeros((3 * natom, 3))
-        delta_ab = np.eye(3)
-        for lambd_alpha in range(3 * natom):
-            alpha = lambd_alpha % 3
-            lambd = lambd_alpha // 3
-            for beta in range(3):
-                Nuc[lambd_alpha][beta] += Z[lambd] * delta_ab[alpha, beta]
-
-        APT_corr = APT_HF + APT_1 + APT_2 + APT_3 + APT_4 + APT_Norm
-        # Overlap prefactor 2 (lgoi_hf_vcd/theory.tex, line 117).
-        return 2 * APT_corr + Nuc
 
 
 

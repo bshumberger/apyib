@@ -2,6 +2,15 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 17:48 -- Stage D: MP2 in AnalyticTensor (branch `analytic-cphf`)
+
+- `analytic_tensors.py`: `METHODS = ('RHF', 'MP2')`; `compute_tensor` loops over atoms, building the field response
+  once (common origin) or per atom (distributed origin) through `_field_response`; MP2 pieces in
+  `_mp2_amplitude_response`, `_mp2_normalization_derivative`, `_mp2_overlap` (canonical and non-canonical lists
+  copied term for term); the determinant term in `_reference_overlap`.
+- Removed `analytic_aats.compute_MP2_AATs`, `analytic_apts.compute_MP2_APTs_VG` and their `mp2_wfn` imports.
+- Tests 019/024 call `AnalyticTensor` (VG compared as electronic + nuclear); test_033 parametrized over RHF and MP2.
+
 ## 2026-12-21 17:34 -- Finite-difference nuclear AAT measured from the gauge origin (branch `analytic-cphf`)
 
 - `perturbations.compute_magnetic_gauge_origin(parameters)`: new; the gauge origin rule in one place.

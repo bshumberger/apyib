@@ -7,7 +7,7 @@ from apyib.perturbations import MAGNETIC_FIELD, VECTOR_POTENTIAL
 from apyib.vcd import compute_distributed_origin_term
 from ..data.molecules import *
 
-# The analytic RHF AAT and VG APT (analytic_tensors.AnalyticTensor) against the finite-difference tensors, which share
+# The analytic RHF and MP2 AAT and VG APT (analytic_tensors.AnalyticTensor) against the finite-difference tensors, which share
 # no algebra with them, and against the origin shift that ties the two gauges together. Moving the magnetic origin by
 # Y changes the operator (1/2)(L + eps R_O nabla) by (1/2) eps Y nabla, and the vector-potential operator is -nabla, so
 # the magnetic response changes by exactly -(1/2) eps Y times the vector-potential response, in any basis. Carried
@@ -17,28 +17,32 @@ from ..data.molecules import *
 #                                                                       P^VG,el[lambda alpha, delta],
 #
 # and the nuclear parts satisfy the same relation with P^VG,nuc = Z delta. This is Stephens, J. Phys. Chem. 91, 1712
-# (1987), Eq. 26, holding exactly here because the VG APT is the response to the operator the shift adds.
+# (1987), Eq. 26, holding exactly here because the VG APT is the response to the operator the shift adds. For MP2 it
+# holds term by term as well: every field-dependent quantity (U_F, df/dF, d<ab|ij>/dF, dt2/dF) is linear in the field
+# operator.
+
+METHODS = ['RHF', 'MP2']
 
 
-def _parameters(molecule, freeze_core=False):
-    return {'geom': moldict[molecule], 'basis': 'STO-3G', 'method': 'RHF', 'e_convergence': 1e-12,
+def _parameters(molecule, freeze_core=False, method='RHF'):
+    return {'geom': moldict[molecule], 'basis': 'STO-3G', 'method': method, 'e_convergence': 1e-12,
             'd_convergence': 1e-12, 'DIIS': True, 'freeze_core': freeze_core, 'F_el': [0.0, 0.0, 0.0],
             'F_mag': [0.0, 0.0, 0.0], 'F_mom': [0.0, 0.0, 0.0], 'max_iterations': 120}
 
 
-def _finite_difference_tensor(parameters, perturbation):
+def _finite_difference_tensor(parameters, perturbation, normalization='full'):
     E_list, T_list, C, basis = apyib.energy.energy(parameters)
     wfn = apyib.hf_wfn.hf_wfn(apyib.hamiltonian.Hamiltonian(parameters))
     displaced = apyib.fin_diff.finite_difference(parameters, basis, C).compute_displaced_wavefunctions(
         perturbation, 0.0001, 0.0001)
     tensor = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, perturbation, wfn, C, basis, T_list, displaced)
-    return tensor.compute_tensor('spatial')
+    return tensor.compute_tensor('spatial', normalization)
 
 
-@pytest.fixture(scope='module')
-def h2o2_tensors():
+@pytest.fixture(scope='module', params=METHODS)
+def h2o2_tensors(request):
     psi4.core.be_quiet()
-    parameters = _parameters('H2O2')
+    parameters = _parameters('H2O2', method=request.param)
     I, J = AnalyticTensor(parameters, MAGNETIC_FIELD).compute_tensor()
     I_DO, J_DO = AnalyticTensor(parameters, MAGNETIC_FIELD).compute_tensor(gauge='distributed-origin')
     P, N = AnalyticTensor(parameters, VECTOR_POTENTIAL).compute_tensor()
@@ -46,24 +50,26 @@ def h2o2_tensors():
     return parameters, geom, I, J, I_DO, J_DO, P, N
 
 
+@pytest.mark.parametrize('method, normalization', [('RHF', 'full'), ('MP2', 'full'), ('MP2', 'intermediate')])
 @pytest.mark.parametrize('freeze_core', [False, True], ids=['all-electron', 'frozen-core'])
 @pytest.mark.parametrize('orbitals', ['non-canonical', 'canonical'])
 @pytest.mark.parametrize('perturbation', [MAGNETIC_FIELD, VECTOR_POTENTIAL], ids=['AAT', 'VG-APT'])
-def test_common_origin_matches_finite_difference(perturbation, orbitals, freeze_core):
+def test_common_origin_matches_finite_difference(perturbation, orbitals, freeze_core, method, normalization):
     psi4.core.be_quiet()
-    parameters = _parameters('H2O', freeze_core)
-    electronic, nuclear = AnalyticTensor(parameters, perturbation).compute_tensor(orbitals=orbitals)
-    fd_electronic, fd_nuclear = _finite_difference_tensor(parameters, perturbation)
+    parameters = _parameters('H2O', freeze_core, method)
+    electronic, nuclear = AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals)
+    fd_electronic, fd_nuclear = _finite_difference_tensor(parameters, perturbation, normalization)
     assert np.max(np.abs(electronic)) > 0.1
     assert np.max(np.abs(electronic - fd_electronic)) < 1e-6
     assert np.max(np.abs(nuclear - fd_nuclear)) < 1e-12
 
 
-def test_distributed_origin_matches_finite_difference():
+@pytest.mark.parametrize('method', METHODS)
+def test_distributed_origin_matches_finite_difference(method):
     # Row block of atom A from a finite difference with the magnetic origin on A. The nuclear part is zero: each atom
     # sits at its own origin.
     psi4.core.be_quiet()
-    parameters = _parameters('H2O')
+    parameters = _parameters('H2O', method=method)
     electronic, nuclear = AnalyticTensor(parameters, MAGNETIC_FIELD).compute_tensor(gauge='distributed-origin')
     geom = np.array(psi4.geometry(parameters['geom']).geometry().np)
     Z = np.array([8.0, 1.0, 1.0])
@@ -123,8 +129,8 @@ def test_errors(h2o2_tensors):
         vector_potential.compute_tensor(gauge='common')
     with pytest.raises(ValueError, match="Unknown normalization 'none'"):
         vector_potential.compute_tensor(normalization='none')
-    with pytest.raises(NotImplementedError, match='RHF only; for MP2'):
-        AnalyticTensor(dict(parameters, method='MP2'), MAGNETIC_FIELD).compute_tensor()
+    with pytest.raises(NotImplementedError, match="for CID use analytic_aats"):
+        AnalyticTensor(dict(parameters, method='CID'), MAGNETIC_FIELD).compute_tensor()
     zero = np.zeros((12, 3))
     with pytest.raises(ValueError, match="Unknown gauge 'DO'"):
         apyib.vcd.vcd(parameters).compute_vcd_from_input(np.eye(12), zero, zero, zero, gauge='DO')

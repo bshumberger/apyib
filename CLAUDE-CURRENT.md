@@ -60,9 +60,14 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       1/4 eps (R - R_A) Z by hand; test_029 checks the rule. Mutations 5/5.
 - [ ] Note: hamiltonian.py silently ignores `gauge_origin` unless `magnetic_gauge_origin == 'distributed-origin'`.
       Pre-existing; a raise may be preferable. Not changed.
-- [ ] Stage D (user-approved 2026-12-21): MP2 AAT and VG APT into `AnalyticTensor`, keeping the canonical and
-      non-canonical term lists as they are; distributed origin for MP2, field response built per atom inside the
-      nuclear loop.
+- [x] Stage D (2026-12-21 17:48, committed): MP2 AAT and VG APT in `AnalyticTensor`, canonical and non-canonical term
+      lists kept separate (user decision: no single list, no factored field intermediates); distributed origin for
+      MP2, its field response rebuilt per atom inside the nuclear loop (roughly doubles the N^5 integral-derivative
+      work). `compute_MP2_AATs` and `compute_MP2_APTs_VG` removed; tests 019/024 moved. Matches the removed routines
+      to 4e-14 over 32 cases (H2O, H2O2 / STO-3G x canonical/non-canonical x frozen core x normalization). test_033
+      extended (MP2 vs finite difference incl. intermediate normalization, MP2 distributed origin, exact origin shift
+      for MP2). Mutations 14/14. print_level diagnostics of the old routines dropped.
+- [ ] Next: stage E (CID) and F (CISD) into `AnalyticTensor`.
 - [x] 2026-12-21 (user-approved): `E_nuc` gains -m^n . B, m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston 2024,
       Eq. 49), when both `P_nuc` and `F_mag` are set. The finite-difference PHASE_SPACE_AAT now includes Duston's nuclear
       part Z/(2M) eps R (Eq. 58); times +M/2 that is Stephens's J. Distributed origin: zero. Tests in 031 (by hand) and
