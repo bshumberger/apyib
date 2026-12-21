@@ -29,12 +29,8 @@ def test_rhf_apt():
      [ 0.          ,  0.0155747356,  0.1570627446],
      [ 0.          ,  0.2216402091, -0.0417659999]])
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
-    # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    apt = finite_difference.compute_APT(0.001, 0.0001)
+    # Compute finite difference APT using apyib.
+    apt = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.LENGTH_GAUGE_APT, (0.001, 0.0001))
 
     assert(np.max(np.abs(apt-apt_ref)) < 1e-5)
 
@@ -63,12 +59,8 @@ def test_mp2_apt():
      [  0.0000000000, -0.0204525153,  0.1673618446],
      [  0.0000000000,  0.2369326775, -0.0828678389]])
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
-    # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    apt = finite_difference.compute_APT(0.001, 0.0001)
+    # Compute finite difference APT using apyib.
+    apt = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.LENGTH_GAUGE_APT, (0.001, 0.0001))
 
     assert(np.max(np.abs(apt-apt_ref)) < 1e-5)
 
@@ -97,12 +89,8 @@ def test_mp2_SO_apt():
      [  0.0000000000, -0.0204525153,  0.1673618446],
      [  0.0000000000,  0.2369326775, -0.0828678389]])
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
-    # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    apt = finite_difference.compute_APT(0.001, 0.0001)
+    # Compute finite difference APT using apyib.
+    apt = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.LENGTH_GAUGE_APT, (0.001, 0.0001))
 
     assert(np.max(np.abs(apt-apt_ref)) < 1e-5)
 
@@ -131,12 +119,8 @@ def test_cid_apt():
      [-9.31586489E-14, -5.36578358E-02,  1.77653034E-01],
      [-4.06107292E-13,  2.54923176E-01, -9.94990576E-02]])
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
-    # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    apt = finite_difference.compute_APT(0.001, 0.0001)
+    # Compute finite difference APT using apyib.
+    apt = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.LENGTH_GAUGE_APT, (0.001, 0.0001))
     
     assert(np.max(np.abs(apt-apt_ref)) < 1e-5)
 
@@ -165,12 +149,8 @@ def test_cid_SO_apt():
      [-9.31586489E-14, -5.36578358E-02,  1.77653034E-01],
      [-4.06107292E-13,  2.54923176E-01, -9.94990576E-02]])
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
-    # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    apt = finite_difference.compute_APT(0.001, 0.0001)
+    # Compute finite difference APT using apyib.
+    apt = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.LENGTH_GAUGE_APT, (0.001, 0.0001))
     
     assert(np.max(np.abs(apt-apt_ref)) < 1e-5)
 

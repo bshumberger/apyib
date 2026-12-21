@@ -30,7 +30,7 @@ def test_parallel_rhf_aat():
      [-0.22920257093325,   -0.21587263338256,    0.00000000000000]])
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
 
@@ -107,7 +107,7 @@ def test_mp2_aat():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001, normalization='intermediate')
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001, normalization='intermediate')
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-8)
 
@@ -184,7 +184,7 @@ def test_mp2_aat_full_norm():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-8)
 
@@ -249,7 +249,7 @@ def test_cid_aat():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001, normalization='intermediate')
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001, normalization='intermediate')
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
 
@@ -314,7 +314,7 @@ def test_cid_aat_full_norm():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
     print(I)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
@@ -349,7 +349,7 @@ def test_cisd_aat():
      [ 0.2037785259,  0.0505421736,  0.0929373346]])
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.000001, 0.000001, normalization='intermediate')
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.000001, 0.000001, normalization='intermediate')
     print(aat_ref)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
@@ -384,7 +384,7 @@ def test_cisd_aat_full_norm():
      [ 0.1981223755,  0.0491393068,  0.0903772046]])
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.000001, 0.000001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.000001, 0.000001)
     print(aat_ref)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
@@ -463,7 +463,7 @@ def test_mp2_SO_aat():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001, normalization='intermediate')
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001, normalization='intermediate')
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
 
@@ -541,7 +541,7 @@ def test_mp2_SO_aat_full_norm():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
 
@@ -619,7 +619,7 @@ def test_cid_SO_aat():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001, normalization='intermediate')
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001, normalization='intermediate')
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
 
@@ -697,7 +697,7 @@ def test_cid_SO_aat_full_norm():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
 
@@ -732,7 +732,7 @@ def test_cisd_SO_aat():
      [ 0.2037785259,  0.0505421736,  0.0929373346]])
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.000001, 0.000001, normalization='intermediate')
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.000001, 0.000001, normalization='intermediate')
     print(aat_ref)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
@@ -768,7 +768,7 @@ def test_cisd_SO_aat_full_norm():
      [ 0.1981223755,  0.0491393068,  0.0903772046]])
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.000001, 0.000001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.000001, 0.000001)
     print(aat_ref)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)

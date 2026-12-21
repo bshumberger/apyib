@@ -322,7 +322,7 @@ def test_cisd_analytic_vg_apt_h2o_STO_3G_intermediate():
                   'F_mom': [0.0, 0.0, 0.0],
                   'max_iterations': 120}
 
-    # Finite-difference reference (compute_spatial_vg_apts, intermediate normalization, steps 1e-4). It is an independent route,
+    # Finite-difference reference (FiniteDifferenceTensor with VECTOR_POTENTIAL, spatial route, electronic + nuclear, intermediate normalization, steps 1e-4). It is an independent route,
     # and its step-size error (~3e-7 at most) sets the tolerance.
     vg_apt_ref = np.array(
     [[ 6.8197600489,  0.0000000000, -0.0000000000],
@@ -356,7 +356,7 @@ def test_cisd_analytic_vg_apt_h2o_STO_3G_intermediate_fc():
                   'F_mom': [0.0, 0.0, 0.0],
                   'max_iterations': 120}
 
-    # Finite-difference reference (compute_spatial_vg_apts, intermediate normalization, steps 1e-4). It is an independent route,
+    # Finite-difference reference (FiniteDifferenceTensor with VECTOR_POTENTIAL, spatial route, electronic + nuclear, intermediate normalization, steps 1e-4). It is an independent route,
     # and its step-size error (~3e-7 at most) sets the tolerance.
     vg_apt_ref = np.array(
     [[ 6.8199097775,  0.0000000000, -0.0000000000],

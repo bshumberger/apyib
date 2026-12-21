@@ -47,12 +47,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Restored `@pytest.mark.skip` markers on the slow spin-orbital AAT cases in
   `test_013_AAT_parallel.py`.
+- Finite-difference AATs and VG APTs now come from one class,
+  `fin_diff_tensors.FiniteDifferenceTensor`, which takes the field paired with
+  the nuclear displacements (`perturbations.MAGNETIC_FIELD` or
+  `perturbations.VECTOR_POTENTIAL`). `fin_diff.compute_displaced_wavefunctions`
+  and `parallel.compute_parallel_tensor` replace the separate AAT and VG APT
+  drivers. Element routines return the electronic part; `compute_tensor` and
+  `compute_parallel_tensor` return the electronic and nuclear parts separately.
+  The biorthonormal (LU) routes now serve VG APTs as well.
+- `vcd.py` takes the AAT nuclear term from `perturbations.compute_AAT_nuclear_term`.
+- The phase-space Hamiltonian is now a nuclear-momentum perturbation: a nonzero
+  `P_nuc` adds `-i P.Gamma/M` to the Hamiltonian, with no switch. The basis-free
+  Gamma moved to `integrals.compute_phase_space_coupling`, returning a
+  `PhaseSpaceCoupling`; `ps_analytic_hessian` builds it directly. Results are
+  unchanged to within SCF convergence (exact at nonzero P).
+- One finite-difference driver, `fin_diff.compute_energy_derivative`, now computes
+  every first and second energy derivative (Hessian, APT, nuclear and magnetic
+  field gradients, momentum Hessian, phase-space AATs), serially or with a
+  process pool. `fin_diff.displace` applies steps to a copy of the parameters,
+  so finite-difference runs no longer modify the caller's parameters. Results
+  are bit-for-bit unchanged.
+- Energy derivatives are now described as data: `perturbations.EnergyDerivative`
+  (stepped parameters and sign) with `NUCLEAR_GRADIENT`, `MAGNETIC_FIELD_GRADIENT`,
+  `HESSIAN`, `LENGTH_GAUGE_APT`, `MOMENTUM_HESSIAN`, `PHASE_SPACE_AAT`, all
+  computed by `compute_energy_derivative(parameters, derivative, steps, ...)`,
+  serial or parallel. The distributed-origin gauge is the option
+  `distributed_origin=True` and raises unless
+  `parameters['magnetic_gauge_origin'] == 'distributed-origin'` (it used to
+  return the common-origin result silently). The `finite_difference` class only
+  collects displaced wavefunctions. Results are bit-for-bit unchanged.
 
 ### Removed
+- `parallel._hessian_worker` and `parallel._apt_worker` (replaced by the general driver).
+- `parameters['hamiltonian']` and `parameters['ps_formulation']`, and the atomic-orbital phase-space formulation (`ps_ao_locality_factor(w)`),
+  archived in `attic/phase_space_atomic_orbital.py`.
+- `finite_difference.compute_Hessian`, `compute_APT`, `compute_Nuclear_Gradient`,
+  `compute_Magnetic_Field_Gradient`, `compute_momentum_Hessian`, `compute_ps_AAT`,
+  `compute_ps_DO_AAT`, and `parallel.compute_parallel_hessian` /
+  `compute_parallel_apt`: use `compute_energy_derivative` with the matching
+  `EnergyDerivative` (wavefunctions: `compute_displaced_states`).
+- `aats.py` (`AAT`) and `vg_apts_fd.py` (`VG_APT`), and `fin_diff.compute_AAT`,
+  `fin_diff.compute_VG_APT`, `parallel.compute_parallel_aats`,
+  `parallel.compute_parallel_vg_apt`, superseded by the consolidated code above.
+- `attic/aats.py`, `attic/rotational_strength.py`, and `attic/finite_difference.py`,
+  the 2024 Hartree-Fock finite-difference AAT code, superseded by `fin_diff.py` and
+  `fin_diff_tensors.py` (`attic/finite_difference.py` no longer imported).
 - Python 3.10 support. Python 3.10 reached end of life in October 2026, and
   conda-forge no longer builds Psi4 for it. The last Psi4 3.10 build accepts
   `einsums` 1.1.6, which it was not built against, so `import psi4` fails.
   The minimum is now Python 3.11; CI tests 3.11 and 3.12.
+
+### Fixed
+- `finite_difference.compute_displaced_states` stored the total energies in a
+  real array, dropping the imaginary part of a complex energy (magnetic field,
+  nuclear momentum) with a ComplexWarning. The array now takes the energies'
+  own type: real for a real calculation, complex otherwise.
+- The basis-free phase-space coupling Gamma had the opposite sign to Tao et al.,
+  JCP 162, 144111 (2025), Eq. 33: the Theta p and Theta L integrals were
+  transposed before antisymmetrizing. Gamma now satisfies the translation and
+  rotation sum rules, and the phase-space AATs change sign. Converting them to
+  Stephens's AAT takes +M/2.
+- `compute_ps_AAT` and `compute_ps_DO_AAT` passed `print_level` as `energy`'s
+  `return_H` argument, so any `print_level > 0` crashed.
 
 ## [1.0.0] - 2026-06-19
 

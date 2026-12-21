@@ -169,8 +169,7 @@ class frequency(object):
                                 P[i][j] -= eps[a][b][icart] * R_COM_mw[iatom][b] * I_inv[a][c] * eps[c][d][jcart] * R_COM_mw[jatom][d]
 
         # Off setting testing for phase-space momentum Hessian.
-        PS = self.parameters.get('hamiltonian', None)
-        if PS == 'phase-space':
+        if momentum_Hessian is not None:
 
             # Computing delta (the effective masses) and the unitary transformation matrix diagonalizing the momentum Hessian.
             delta_inv, U = np.linalg.eigh(momentum_Hessian)

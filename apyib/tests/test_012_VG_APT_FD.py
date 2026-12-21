@@ -34,18 +34,11 @@ def test_rhf_vg_apt():
     wfn = apyib.hf_wfn.hf_wfn(H)
 
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-     mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T) = \
-        finite_difference.compute_VG_APT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
 
-    VG_APTs = apyib.vg_apts_fd.VG_APT(parameters, wfn, C, basis, T_list,
-        nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-        mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T,
-        0.0001, 0.0001)
-    vg_apt = np.zeros((3 * H.molecule.natom(), 3))
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            vg_apt[lambd_alpha][beta] = VG_APTs.compute_spatial_vg_apts(lambd_alpha, beta)
+    VG_APTs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, wfn, C, basis, T_list, displaced)
+    vg_apt_electronic, vg_apt_nuclear = VG_APTs.compute_tensor('spatial')
+    vg_apt = vg_apt_electronic + vg_apt_nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-7)
 
@@ -82,18 +75,11 @@ def test_mp2_vg_apt():
     wfn = apyib.hf_wfn.hf_wfn(H)
 
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-     mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T) = \
-        finite_difference.compute_VG_APT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
 
-    VG_APTs = apyib.vg_apts_fd.VG_APT(parameters, wfn, C, basis, T_list,
-        nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-        mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T,
-        0.0001, 0.0001)
-    vg_apt = np.zeros((3 * H.molecule.natom(), 3))
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            vg_apt[lambd_alpha][beta] = VG_APTs.compute_spatial_vg_apts(lambd_alpha, beta, normalization='intermediate')
+    VG_APTs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, wfn, C, basis, T_list, displaced)
+    vg_apt_electronic, vg_apt_nuclear = VG_APTs.compute_tensor('spatial', normalization='intermediate')
+    vg_apt = vg_apt_electronic + vg_apt_nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-7)
 
@@ -130,18 +116,11 @@ def test_mp2_vg_apt_full_norm():
     wfn = apyib.hf_wfn.hf_wfn(H)
 
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-     mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T) = \
-        finite_difference.compute_VG_APT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
 
-    VG_APTs = apyib.vg_apts_fd.VG_APT(parameters, wfn, C, basis, T_list,
-        nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-        mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T,
-        0.0001, 0.0001)
-    vg_apt = np.zeros((3 * H.molecule.natom(), 3))
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            vg_apt[lambd_alpha][beta] = VG_APTs.compute_spatial_vg_apts(lambd_alpha, beta)
+    VG_APTs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, wfn, C, basis, T_list, displaced)
+    vg_apt_electronic, vg_apt_nuclear = VG_APTs.compute_tensor('spatial')
+    vg_apt = vg_apt_electronic + vg_apt_nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-7)
 
@@ -175,18 +154,11 @@ def test_mp2_vg_apt_fc():
     wfn = apyib.hf_wfn.hf_wfn(H)
 
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-     mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T) = \
-        finite_difference.compute_VG_APT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
 
-    VG_APTs = apyib.vg_apts_fd.VG_APT(parameters, wfn, C, basis, T_list,
-        nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-        mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T,
-        0.0001, 0.0001)
-    vg_apt = np.zeros((3 * H.molecule.natom(), 3))
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            vg_apt[lambd_alpha][beta] = VG_APTs.compute_spatial_vg_apts(lambd_alpha, beta)
+    VG_APTs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, wfn, C, basis, T_list, displaced)
+    vg_apt_electronic, vg_apt_nuclear = VG_APTs.compute_tensor('spatial')
+    vg_apt = vg_apt_electronic + vg_apt_nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-7)
 
@@ -210,18 +182,11 @@ def test_cid_vg_apt():
     wfn = apyib.hf_wfn.hf_wfn(H)
 
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-     mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T) = \
-        finite_difference.compute_VG_APT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
 
-    VG_APTs = apyib.vg_apts_fd.VG_APT(parameters, wfn, C, basis, T_list,
-        nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-        mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T,
-        0.0001, 0.0001)
-    vg_apt = np.zeros((3 * H.molecule.natom(), 3))
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            vg_apt[lambd_alpha][beta] = VG_APTs.compute_spatial_vg_apts(lambd_alpha, beta, normalization='intermediate')
+    VG_APTs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, wfn, C, basis, T_list, displaced)
+    vg_apt_electronic, vg_apt_nuclear = VG_APTs.compute_tensor('spatial', normalization='intermediate')
+    vg_apt = vg_apt_electronic + vg_apt_nuclear
 
     assert(np.max(np.abs(vg_apt)) < 1e-7)  # placeholder; fill ref when unblocked
 
@@ -255,17 +220,10 @@ def test_cid_vg_apt_fc():
     wfn = apyib.hf_wfn.hf_wfn(H)
 
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    (nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-     mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T) = \
-        finite_difference.compute_VG_APT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.VECTOR_POTENTIAL, 0.0001, 0.0001)
 
-    VG_APTs = apyib.vg_apts_fd.VG_APT(parameters, wfn, C, basis, T_list,
-        nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T,
-        mom_pos_C, mom_neg_C, mom_pos_basis, mom_neg_basis, mom_pos_T, mom_neg_T,
-        0.0001, 0.0001)
-    vg_apt = np.zeros((3 * H.molecule.natom(), 3))
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            vg_apt[lambd_alpha][beta] = VG_APTs.compute_spatial_vg_apts(lambd_alpha, beta)
+    VG_APTs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL, wfn, C, basis, T_list, displaced)
+    vg_apt_electronic, vg_apt_nuclear = VG_APTs.compute_tensor('spatial')
+    vg_apt = vg_apt_electronic + vg_apt_nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-7)

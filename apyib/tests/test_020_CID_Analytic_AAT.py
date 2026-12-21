@@ -443,7 +443,7 @@ def test_cid_analytic_aat_h2o_STO_3G_intermediate():
                   'F_mag': [0.0, 0.0, 0.0],
                   'max_iterations': 120}
 
-    # Finite-difference reference (compute_spatial_aats, intermediate normalization, steps 1e-4). It is an independent route,
+    # Finite-difference reference (FiniteDifferenceTensor with MAGNETIC_FIELD, spatial route, intermediate normalization, steps 1e-4). It is an independent route,
     # and its step-size error (~3e-7 at most) sets the tolerance.
     aat_ref = np.array(
     [[-0.0000000000,  0.0000000000, -0.2315510599],
@@ -476,7 +476,7 @@ def test_cid_analytic_aat_h2o_STO_3G_intermediate_fc():
                   'F_mag': [0.0, 0.0, 0.0],
                   'max_iterations': 120}
 
-    # Finite-difference reference (compute_spatial_aats, intermediate normalization, steps 1e-4). It is an independent route,
+    # Finite-difference reference (FiniteDifferenceTensor with MAGNETIC_FIELD, spatial route, intermediate normalization, steps 1e-4). It is an independent route,
     # and its step-size error (~3e-7 at most) sets the tolerance.
     aat_ref = np.array(
     [[-0.0000000000,  0.0000000000, -0.2315978733],

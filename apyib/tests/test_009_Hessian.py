@@ -48,12 +48,8 @@ def test_rhf_hessian():
      [  0.0000000000,       -0.2767239660,        0.3001030221]
     ])
     
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
     # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    hessian = finite_difference.compute_Hessian(0.001)
+    hessian = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.HESSIAN, (0.001, 0.001))
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-6)
 
@@ -101,12 +97,8 @@ def test_mp2_hessian():
     [  -0.0000000000,       -0.2335971862,        0.2654594806],
     ])
  
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
     # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    hessian = finite_difference.compute_Hessian(0.001)
+    hessian = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.HESSIAN, (0.001, 0.001))
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-6)
 
@@ -154,12 +146,8 @@ def test_mp2_SO_hessian():
     [  -0.0000000000,       -0.2335971862,        0.2654594806],
     ])  
  
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
     # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    hessian = finite_difference.compute_Hessian(0.001)
+    hessian = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.HESSIAN, (0.001, 0.001))
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-6)
 
@@ -207,12 +195,8 @@ def test_cid_hessian():
      [ -0.0000000384,       -0.2085532182,        0.2452086484],
     ])
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
     # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    hessian = finite_difference.compute_Hessian(0.001)
+    hessian = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.HESSIAN, (0.001, 0.001))
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-6)
 
@@ -260,12 +244,8 @@ def test_cid_SO_hessian():
      [ -0.0000000384,       -0.2085532182,        0.2452086484],
     ])  
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
     # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    hessian = finite_difference.compute_Hessian(0.001)
+    hessian = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.HESSIAN, (0.001, 0.001))
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-6)
 
@@ -313,12 +293,8 @@ def test_cisd_hessian():
      [-2.08023086e-06, -1.10700915e-06,  3.49592863e-02],
     ])
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
     # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    hessian = finite_difference.compute_Hessian(0.001)
+    hessian = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.HESSIAN, (0.001, 0.001))
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-5)
 
@@ -367,11 +343,7 @@ def test_cisd_SO_hessian():
      [-2.08023086e-06, -1.10700915e-06,  3.49592863e-02],
     ])  
 
-    # Compute energy.
-    E_list, T_list, C, basis = apyib.energy.energy(parameters)
-
     # Compute finite difference Hessian using apyib.
-    finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    hessian = finite_difference.compute_Hessian(0.001)
+    hessian = apyib.fin_diff.compute_energy_derivative(parameters, apyib.perturbations.HESSIAN, (0.001, 0.001))
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-5)

@@ -5,6 +5,7 @@ import numpy as np
 import opt_einsum as oe
 import scipy.linalg as la
 from apyib.utils import run_psi4
+from apyib.perturbations import compute_AAT_nuclear_term
 from apyib.utils import compute_F_SO
 from apyib.utils import compute_ERI_SO
 from apyib.hamiltonian import Hamiltonian
@@ -63,19 +64,6 @@ class vcd(object):
         # VCD rotatory strengths in au --> (esu cm)**2 * (10**(44))
         conv_vcd_au2cgs = (_e**2 * _hbar * _a0)/(_me * _c) * (1000 * _c)**2 * (10**(44))
 
-        # Set up the Levi-Civita tensor.
-        epsilon = [[[0, 0, 0],
-                    [0, 0, 1],
-                    [0, -1, 0]],
-                   [[0, 0, -1],
-                    [0, 0, 0,],
-                    [1, 0, 0]],
-                   [[0, 1, 0],
-                    [-1, 0, 0],
-                    [0, 0, 0]]]
-
-        eps = np.array(epsilon)
-
         # Obtain Hessian from user input.
         hessian = Hessian.copy()
 
@@ -111,14 +99,7 @@ class vcd(object):
 
         # Compute the nuclear component of the AATs [(e * h) / m_e].
         geom, mass, elem, Z, uniq = self.molecule.to_arrays()
-
-        J = np.zeros((3 * self.natom, 3)) 
-        for lambd_alpha in range(3 * self.natom):
-            alpha = lambd_alpha % 3 
-            lambd = lambd_alpha // 3
-            for beta in range(3):
-                for gamma in range(3):
-                    J[lambd_alpha][beta] += 1/4 * eps[alpha, beta, gamma] * geom[lambd, gamma] * Z[lambd]
+        J = compute_AAT_nuclear_term(geom, Z)
 
         # Compute the AATs in the normal coordinate basis [(e * h) / m_e].
         M = I + J
@@ -171,19 +152,6 @@ class vcd(object):
         # VCD rotatory strengths in au --> (esu cm)**2 * (10**(44))
         conv_vcd_au2cgs = (_e**2 * _hbar * _a0)/(_me * _c) * (1000 * _c)**2 * (10**(44))
 
-        # Set up the Levi-Civita tensor.
-        epsilon = [[[0, 0, 0], 
-                    [0, 0, 1], 
-                    [0, -1, 0]],
-                   [[0, 0, -1],
-                    [0, 0, 0,],
-                    [1, 0, 0]],
-                   [[0, 1, 0], 
-                    [-1, 0, 0], 
-                    [0, 0, 0]]]
-
-        eps = np.array(epsilon)
-
         # Obtain Hessian from user input.
         hessian = Hessian.copy()
 
@@ -225,14 +193,7 @@ class vcd(object):
 
         # Compute the nuclear component of the AATs [(e * h) / m_e].
         geom, mass, elem, Z, uniq = self.molecule.to_arrays()
-
-        J = np.zeros((3 * self.natom, 3)) 
-        for lambd_alpha in range(3 * self.natom):
-            alpha = lambd_alpha % 3 
-            lambd = lambd_alpha // 3
-            for beta in range(3):
-                for gamma in range(3):
-                    J[lambd_alpha][beta] += 1/4 * eps[alpha, beta, gamma] * geom[lambd, gamma] * Z[lambd]
+        J = compute_AAT_nuclear_term(geom, Z)
 
         # Compute the AATs in the normal coordinate basis [(e * h) / m_e].
         M = I + J 

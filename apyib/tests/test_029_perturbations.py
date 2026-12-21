@@ -1,0 +1,48 @@
+import numpy as np
+import apyib
+
+# Two atoms with charges and positions chosen so every entry can be worked by hand.
+geom = np.array([[1.0, 2.0, 3.0],
+                 [0.0, 0.0, 1.0]])
+Z = np.array([2.0, 1.0])
+
+
+def test_AAT_nuclear_term():
+    # J[lambda alpha][beta] = 1/4 sum_gamma epsilon[alpha, beta, gamma] R[lambda, gamma] Z[lambda].
+    # Atom 1 (Z = 2, R = (1, 2, 3)):
+    #   alpha = x: beta = y -> eps_xyz R_z = 3, 1/4 * 3 * 2 = 1.5;  beta = z -> eps_xzy R_y = -2, -1.0
+    #   alpha = y: beta = x -> eps_yxz R_z = -3, -1.5;              beta = z -> eps_yzx R_x = 1, 0.5
+    #   alpha = z: beta = x -> eps_zxy R_y = 2, 1.0;                beta = y -> eps_zyx R_x = -1, -0.5
+    # Atom 2 (Z = 1, R = (0, 0, 1)): only R_z survives, so J[x][y] = 1/4, J[y][x] = -1/4.
+    J_ref = np.array([[ 0.0,   1.5,  -1.0],
+                      [-1.5,   0.0,   0.5],
+                      [ 1.0,  -0.5,   0.0],
+                      [ 0.0,   0.25,  0.0],
+                      [-0.25,  0.0,   0.0],
+                      [ 0.0,   0.0,   0.0]])
+    J = apyib.perturbations.compute_AAT_nuclear_term(geom, Z)
+    assert J.shape == (6, 3)
+    assert np.max(np.abs(J - J_ref)) < 1e-15
+
+
+def test_VG_APT_nuclear_term():
+    # N[lambda alpha][beta] = Z[lambda] delta[alpha, beta], independent of position.
+    N_ref = np.array([[2.0, 0.0, 0.0],
+                      [0.0, 2.0, 0.0],
+                      [0.0, 0.0, 2.0],
+                      [1.0, 0.0, 0.0],
+                      [0.0, 1.0, 0.0],
+                      [0.0, 0.0, 1.0]])
+    N = apyib.perturbations.compute_VG_APT_nuclear_term(geom, Z)
+    assert N.shape == (6, 3)
+    assert np.max(np.abs(N - N_ref)) < 1e-15
+
+
+def test_field_perturbations():
+    # The AAT is the derivative overlap itself; the VG APT carries -2 i e hbar / m, so twice the imaginary part.
+    magnetic = apyib.perturbations.MAGNETIC_FIELD
+    vector_potential = apyib.perturbations.VECTOR_POTENTIAL
+    assert (magnetic.name, magnetic.field_key, magnetic.overlap_prefactor) == ('AAT', 'F_mag', 1)
+    assert (vector_potential.name, vector_potential.field_key, vector_potential.overlap_prefactor) == ('VG APT', 'F_mom', 2)
+    assert magnetic.compute_nuclear_term is apyib.perturbations.compute_AAT_nuclear_term
+    assert vector_potential.compute_nuclear_term is apyib.perturbations.compute_VG_APT_nuclear_term

@@ -2,6 +2,40 @@
 
 Current status and open items. Newest first; dates absolute.
 
+## 2026-12-18 14:30 -- Phase space as a nuclear-momentum perturbation (branch `consolidate-fd-tensors`)
+
+Committed b449d82 (general driver), 6a9dbca (energy derivatives as data), d7453e0 (`P_nuc` as a Hamiltonian
+perturbation), 88d84e3 (Gamma sign). Branch not pushed.
+
+### TO-DO
+
+- [x] 2026-12-21: user's script `~/Documents/Projects/phase_space_VCD/initial_hf_testing/apyib_input.py` converted
+      with +M/2 in both gauges and `M_PS = I_PS + J` (lines 198, 206-207, 291; at the user's request). Derivation:
+      Duston 2024 Eq. 90 with Stephens 1987 Eqs. 8-9; the nuclear moment (Stephens 1985 Eq. 17) converts with the same
+      +M/2.
+- [ ] Titouan's rotational strengths are opposite to Gaussian and apyib on nearly every mode, with matching sizes:
+      a global sign on his side (e.g. <0|mu_mag|1> in place of <1|mu_mag|0> in Stephens 1985 Eq. 43). Not checked.
+- [ ] Theta uses one sigma for all atoms; Tao et al. 2024 (JCP 161, 204107) use per-atom sigma_A (1/sigma^2 = 3.79 H,
+      3.27 C, 2.42 O) with mass prefactors, and Tao et al. 2025 use beta = 2 sqrt(2) sigma. A per-atom sigma would be
+      the general form.
+- [ ] The `ps_bf_` prefix on the Gamma parameter names is now redundant (one formulation); renaming breaks scripts.
+- [ ] Other user scripts outside the repo may still use removed methods (`compute_Hessian`, `compute_APT`,
+      `compute_ps_AAT`, `compute_ps_DO_AAT`, gradients) and removed keys (`hamiltonian`, `ps_formulation`, now
+      ignored; an `'atomic-orbital'` script silently gets the basis-free Gamma). 2026-12-21: `apyib_input.py` in
+      `~/Documents/Projects/phase_space_VCD/initial_hf_testing/` updated to `compute_energy_derivative` (lines
+      190-195, 201, 212-213); not yet run.
+- [ ] Stage two (analytic consolidation, general CPHF) still pending.
+- [x] 2026-12-21: `compute_displaced_states` energies take the energies' own type: float64 for a real calculation,
+      complex128 (imaginary part kept) in a magnetic field or with nuclear momentum. Never forced either way, so a real
+      calculation does no complex arithmetic. Whether to raise on a large Im E for RHF/MP2/CI (a sign of a bra-ket
+      conjugation error) but not for CCSD (non-Hermitian, Im E can be genuine) is deferred to the CC FD AAT work.
+- [x] 2026-12-18: Gamma sign settled. The Theta p / Theta L transposes ("to match Titouan") were removed; Gamma now
+      follows Tao et al. 2025 Eq. 33 (Titouan's get_ETF/get_Jmat use the same sign) and satisfies the translation
+      (Eq. 30) and rotation sum rules. With +M/2, paper-sign Gamma matches the analytic AAT in sign 10/10 in both
+      gauges. The transposes had been compensating the -M/2 in the user's script.
+- [x] 2026-12-18: phase-space Hamiltonian as an ordinary perturbation (`P_nuc` alone, both switches removed).
+- [x] 2026-12-18: distributed origin without `magnetic_gauge_origin == 'distributed-origin'` now raises.
+
 ## 2026-12-17 -- Spatial LU AATs added (branch `lu`, committed 70477da)
 
 `aats.py` gains `compute_spatial_aats_LU`, `convert_spatial_coefficients`,
@@ -158,7 +192,25 @@ dropped prefactors, wrong swap axes, stale G dressing) were all killed by
   intermediate normalisation and does **not** apply to CC. The FD AAT code will need
   a CC-specific branch. See the CCSD section of `CLAUDE.md`.
 
-## 2026-12-17 -- Decisions for the AAT / VG APT consolidation (not started)
+## 2026-12-17 -- AAT / VG APT consolidation, finite-difference stage done (branch `consolidate-fd-tensors`)
+
+- New `perturbations.py` (`FieldPerturbation`, `MAGNETIC_FIELD`, `VECTOR_POTENTIAL`, the two
+  nuclear-term functions), `fin_diff_tensors.py` (`FiniteDifferenceTensor`),
+  `fin_diff.DisplacedWavefunctions` / `compute_displaced_wavefunctions`,
+  `parallel.compute_parallel_tensor`. `aats.py` and `vg_apts_fd.py` removed.
+- Oracle (saved old modules, H2O/STO-3G, every element, both normalizations): AAT
+  identical (0.0) on every route; VG APT within 2e-13 (same arithmetic reordered,
+  amplified by 1/(2 h h) = 5e7). Spin-orbital routes on (H2)2: AAT 0.0, VG APT <= 1e-14.
+- VG APT LU test bound is 1e-11, set from that measured rounding level (LU vs determinant
+  up to 1e-12 for CISD), not 1e-12 as for the AAT.
+- 9 of 9 mutations of the new layers caught.
+- [ ] Stage two (analytic): one routine per method taking the perturbation; fully
+      general CPHF (real/imaginary and basis-moving become perturbation properties);
+      analytic routines return electronic and nuclear parts separately (the analytic VG
+      APTs and LG APTs still add the nuclear term internally, `analytic_apts.py` ~97-105,
+      ~198-206); `vcd.py` inputs to follow.
+
+### Decisions for the consolidation
 
 - Finite difference first, analytic second. Rename everywhere (no wrapper names kept).
 - A perturbation description carries: parameter key (`F_mag`/`F_mom`), AO operator

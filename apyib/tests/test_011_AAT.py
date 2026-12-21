@@ -39,14 +39,11 @@ def test_rhf_aat():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_spatial_aats(lambd_alpha, beta)
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('spatial')
 
     print(aat)
 
@@ -135,14 +132,11 @@ def test_mp2_aat():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_spatial_aats(lambd_alpha, beta, normalization='intermediate')
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('spatial', normalization='intermediate')
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -228,14 +222,11 @@ def test_mp2_aat_full_norm():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_spatial_aats(lambd_alpha, beta)
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('spatial')
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -300,7 +291,7 @@ def test_mp2_aat_fc():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
 
@@ -375,14 +366,11 @@ def test_cid_aat():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_spatial_aats(lambd_alpha, beta, normalization='intermediate')
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('spatial', normalization='intermediate')
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -457,14 +445,11 @@ def test_cid_aat_full_norm():
 
     # Compute finite difference AATs inputs.
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T = finite_difference.compute_AAT(0.0001, 0.0001)
+    displaced = finite_difference.compute_displaced_wavefunctions(apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     # Compute finite difference AATs.
-    AATs = apyib.aats.AAT(parameters, wfn, C, basis, T_list, nuc_pos_C, nuc_neg_C, nuc_pos_basis, nuc_neg_basis, nuc_pos_T, nuc_neg_T, mag_pos_C, mag_neg_C, mag_pos_basis, mag_neg_basis, mag_pos_T, mag_neg_T, 0.0001, 0.0001)
-    aat = np.zeros((3 * H.molecule.natom(), 3), dtype=np.cdouble)
-    for lambd_alpha in range(3 * H.molecule.natom()):
-        for beta in range(3):
-            aat[lambd_alpha][beta] = AATs.compute_spatial_aats(lambd_alpha, beta)
+    AATs = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, apyib.perturbations.MAGNETIC_FIELD, wfn, C, basis, T_list, displaced)
+    aat, aat_nuclear = AATs.compute_tensor('spatial')
 
     assert(np.max(np.abs(aat-aat_ref)) < 1e-7)
 
@@ -529,7 +514,7 @@ def test_cid_aat_fc():
     aat_ref = I_00_ref + I_D0_ref + I_0D_ref + I_DD_ref
 
     # Compute AATs in parallel.
-    I = apyib.parallel.compute_parallel_aats(parameters, 0.0001, 0.0001)
+    I, I_nuclear = apyib.parallel.compute_parallel_tensor(parameters, apyib.perturbations.MAGNETIC_FIELD, 0.0001, 0.0001)
 
     assert(np.max(np.abs(I-aat_ref)) < 1e-7)
 
@@ -604,10 +589,10 @@ def test_lu_conversion_identity_overlap(singles):
     spatial = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total, parameters={'method': 'CISD' if singles else 'CID'})
     spin_orbital = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total)
 
-    bra_spatial, ket_spatial = apyib.aats.AAT.convert_spatial_coefficients(spatial, np.eye(n_total), bra, ket)
+    bra_spatial, ket_spatial = apyib.fin_diff_tensors.FiniteDifferenceTensor.convert_spatial_coefficients(spatial, np.eye(n_total), bra, ket)
     bra_SO_in = spatial_to_SO_amplitudes(bra, n_occ - n_frozen, nv)
     ket_SO_in = spatial_to_SO_amplitudes(ket, n_occ - n_frozen, nv)
-    bra_SO, ket_SO = apyib.aats.AAT.convert_SO_coefficients(spin_orbital, np.eye(2 * n_total), bra_SO_in, ket_SO_in)
+    bra_SO, ket_SO = apyib.fin_diff_tensors.FiniteDifferenceTensor.convert_SO_coefficients(spin_orbital, np.eye(2 * n_total), bra_SO_in, ket_SO_in)
 
     for converted, original in [(bra_spatial, bra), (ket_spatial, ket), (bra_SO, bra_SO_in), (ket_SO, ket_SO_in)]:
         for x in range(3):
@@ -629,13 +614,13 @@ def test_lu_conversion_matches_brute_force_overlap(n_occ, nv, n_frozen):
 
     spatial = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total, parameters={'method': 'CISD'})
     spin_orbital = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total)
-    bra_spatial, ket_spatial = apyib.aats.AAT.convert_spatial_coefficients(spatial, S, bra, ket)
-    bra_SO, ket_SO = apyib.aats.AAT.convert_SO_coefficients(spin_orbital, S_SO, bra_SO_in, ket_SO_in)
+    bra_spatial, ket_spatial = apyib.fin_diff_tensors.FiniteDifferenceTensor.convert_spatial_coefficients(spatial, S, bra, ket)
+    bra_SO, ket_SO = apyib.fin_diff_tensors.FiniteDifferenceTensor.convert_SO_coefficients(spin_orbital, S_SO, bra_SO_in, ket_SO_in)
 
     reference = brute_force_SO_overlap(S_SO, bra_SO_in, ket_SO_in, 2 * n_frozen, 2 * n_occ)
     overlap_SO = bra_SO[0] * ket_SO[0] + np.sum(bra_SO[1] * ket_SO[1]) + 0.25 * np.sum(bra_SO[2] * ket_SO[2])
     overlap_spatial = (bra_spatial[0] * ket_spatial[0] + 2 * np.sum(bra_spatial[1] * ket_spatial[1])
-                       + apyib.aats.AAT.contract_spatial_doubles(spatial, bra_spatial[2], ket_spatial[2]))
+                       + apyib.fin_diff_tensors.FiniteDifferenceTensor.contract_spatial_doubles(spatial, bra_spatial[2], ket_spatial[2]))
     assert abs(overlap_SO - reference) < 1e-12 * abs(reference)
     assert abs(overlap_spatial - reference) < 1e-12 * abs(reference)
 
@@ -657,8 +642,8 @@ def test_lu_conversion_RHF_gives_occupied_determinant(n_occ, nv, n_frozen):
 
     spatial = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total, parameters={'method': 'RHF'})
     spin_orbital = types.SimpleNamespace(nfzc=n_frozen, ndocc=n_occ, nbf=n_total)
-    bra_spatial, ket_spatial = apyib.aats.AAT.convert_spatial_coefficients(spatial, S, reference_only, reference_only)
-    bra_SO, ket_SO = apyib.aats.AAT.convert_SO_coefficients(spin_orbital, np.kron(S, np.eye(2)), reference_only, reference_only)
+    bra_spatial, ket_spatial = apyib.fin_diff_tensors.FiniteDifferenceTensor.convert_spatial_coefficients(spatial, S, reference_only, reference_only)
+    bra_SO, ket_SO = apyib.fin_diff_tensors.FiniteDifferenceTensor.convert_SO_coefficients(spin_orbital, np.kron(S, np.eye(2)), reference_only, reference_only)
 
     det_occupied_SO = np.linalg.det(np.kron(S, np.eye(2))[:2 * n_occ, :2 * n_occ])
     det_occupied_spatial = np.linalg.det(S[:n_occ, :n_occ])
@@ -678,15 +663,15 @@ def test_spin_orbital_overlap():
                      [0.3, 0.0, 0.9, 0.0],
                      [0.0, 0.3, 0.0, 0.9]])
     RHF = types.SimpleNamespace(nbf=2, parameters={'method': 'RHF'})
-    assert np.array_equal(apyib.aats.AAT.spin_orbital_overlap(RHF, S), S_SO)
+    assert np.array_equal(apyib.fin_diff_tensors.FiniteDifferenceTensor.spin_orbital_overlap(RHF, S), S_SO)
     CISD_SO = types.SimpleNamespace(nbf=2, parameters={'method': 'CISD_SO'})
-    assert apyib.aats.AAT.spin_orbital_overlap(CISD_SO, S_SO) is S_SO
+    assert apyib.fin_diff_tensors.FiniteDifferenceTensor.spin_orbital_overlap(CISD_SO, S_SO) is S_SO
     CISD = types.SimpleNamespace(nbf=2, parameters={'method': 'CISD'})
     with pytest.raises(ValueError):
-        apyib.aats.AAT.spin_orbital_overlap(CISD, S)
+        apyib.fin_diff_tensors.FiniteDifferenceTensor.spin_orbital_overlap(CISD, S)
 
 
-def _AAT_object(geom, method, freeze_core):
+def _tensor_object(geom, method, freeze_core, perturbation=apyib.perturbations.MAGNETIC_FIELD):
     parameters = {'geom': geom,
                   'basis': 'STO-3G',
                   'method': method,
@@ -696,36 +681,36 @@ def _AAT_object(geom, method, freeze_core):
                   'freeze_core': freeze_core,
                   'F_el': [0.0, 0.0, 0.0],
                   'F_mag': [0.0, 0.0, 0.0],
+                  'F_mom': [0.0, 0.0, 0.0],
                   'max_iterations': 120}
     E_list, T_list, C, basis = apyib.energy.energy(parameters)
     H = apyib.hamiltonian.Hamiltonian(parameters)
     wfn = apyib.hf_wfn.hf_wfn(H)
     finite_difference = apyib.fin_diff.finite_difference(parameters, basis, C)
-    displaced = finite_difference.compute_AAT(0.0001, 0.0001)
-    return apyib.aats.AAT(parameters, wfn, C, basis, T_list, *displaced, 0.0001, 0.0001), 3 * H.molecule.natom()
+    displaced = finite_difference.compute_displaced_wavefunctions(perturbation, 0.0001, 0.0001)
+    return apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, perturbation, wfn, C, basis, T_list, displaced)
 
 
-def _spin_orbital_copy(AATs):
+def _spin_orbital_copy(tensor):
     # The same displaced wavefunctions written in spin orbitals, so every route sees one wavefunction and the
     # comparison is exact rather than limited by how tightly two separate solves converged.
-    SO = copy.copy(AATs)
-    SO.parameters = dict(AATs.parameters, method=AATs.parameters['method'] + '_SO')
-    n_active, nv = AATs.ndocc - AATs.nfzc, AATs.nbf - AATs.ndocc
-    to_SO = lambda S: compute_so_overlap(AATs.nbf, S)
-    SO.overlap_uu = to_SO(AATs.overlap_uu)
+    SO = copy.copy(tensor)
+    SO.parameters = dict(tensor.parameters, method=tensor.parameters['method'] + '_SO')
+    n_active, nv = tensor.ndocc - tensor.nfzc, tensor.nbf - tensor.ndocc
+    to_SO = lambda S: compute_so_overlap(tensor.nbf, S)
+    SO.overlap_uu = to_SO(tensor.overlap_uu)
     for name in ['overlap_up', 'overlap_un', 'overlap_pu', 'overlap_nu']:
-        setattr(SO, name, [to_SO(S) for S in getattr(AATs, name)])
+        setattr(SO, name, [to_SO(S) for S in getattr(tensor, name)])
     for name in ['overlap_pp', 'overlap_pn', 'overlap_np', 'overlap_nn']:
-        setattr(SO, name, [[to_SO(S) for S in row] for row in getattr(AATs, name)])
-    SO.unperturbed_T = spatial_to_SO_amplitudes(AATs.unperturbed_T, n_active, nv)
-    for name in ['nuc_pos_T', 'nuc_neg_T', 'mag_pos_T', 'mag_neg_T']:
-        setattr(SO, name, [spatial_to_SO_amplitudes(T, n_active, nv) for T in getattr(AATs, name)])
+        setattr(SO, name, [[to_SO(S) for S in row] for row in getattr(tensor, name)])
+    SO.unperturbed_T = spatial_to_SO_amplitudes(tensor.unperturbed_T, n_active, nv)
+    for name in ['nuc_pos_T', 'nuc_neg_T', 'field_pos_T', 'field_neg_T']:
+        setattr(SO, name, [spatial_to_SO_amplitudes(T, n_active, nv) for T in getattr(tensor, name)])
     return SO
 
 
-def _tensor(AATs, route, n, normalization):
-    return np.array([[np.real(getattr(AATs, route)(lambd_alpha, beta, normalization=normalization))
-                      for beta in range(3)] for lambd_alpha in range(n)])
+def _electronic(tensor, route, normalization):
+    return tensor.compute_tensor(route, normalization=normalization)[0]
 
 
 @pytest.mark.parametrize('freeze_core', [False, True], ids=['all electron', 'frozen core'])
@@ -733,26 +718,43 @@ def _tensor(AATs, route, n, normalization):
 def test_lu_aat_matches_determinant_route(method, freeze_core):
     # H2O/STO-3G: spatial LU and spin-orbital LU against the spatial determinant route, which is itself checked against
     # the analytic AATs. Both normalizations, every element.
-    AATs, n = _AAT_object(moldict["H2O"], method, freeze_core)
+    AATs = _tensor_object(moldict["H2O"], method, freeze_core)
     SO = _spin_orbital_copy(AATs)
     for normalization in ['intermediate', 'full']:
-        aat_ref = _tensor(AATs, 'compute_spatial_aats', n, normalization)
+        aat_ref = _electronic(AATs, 'spatial', normalization)
         assert np.max(np.abs(aat_ref)) > 1e-2   # a vanishing tensor would make the comparison empty
-        assert np.max(np.abs(_tensor(AATs, 'compute_spatial_aats_LU', n, normalization) - aat_ref)) < 1e-12
-        assert np.max(np.abs(_tensor(SO, 'compute_SO_aats_LU', n, normalization) - aat_ref)) < 1e-12
+        assert np.max(np.abs(_electronic(AATs, 'spatial_LU', normalization) - aat_ref)) < 1e-12
+        assert np.max(np.abs(_electronic(SO, 'SO_LU', normalization) - aat_ref)) < 1e-12
+
+
+@pytest.mark.parametrize('method, freeze_core', [('RHF', False), ('CISD', False), ('CISD', True)],
+                         ids=['RHF', 'CISD all electron', 'CISD frozen core'])
+def test_lu_vg_apt_matches_determinant_route(method, freeze_core):
+    # The LU routes do not depend on which field is paired with the nuclear displacements, so the VG APT must come out
+    # of them exactly as from the spatial determinant route (itself checked against the analytic VG APTs). "Exactly"
+    # means to rounding, which the finite-difference factor 2/(4 h_R h_F) = 5e7 amplifies: two algebraically identical
+    # versions of the determinant route already differ by up to 2e-13, and LU against determinant by up to 1e-12
+    # (H2O CISD). The bound sits a factor 10 above that, still 3e4 below the step-size error (~3e-7).
+    VG_APTs = _tensor_object(moldict["H2O"], method, freeze_core, apyib.perturbations.VECTOR_POTENTIAL)
+    routes = [(VG_APTs, 'spatial_LU'), (VG_APTs if method == 'RHF' else _spin_orbital_copy(VG_APTs), 'SO_LU')]
+    for normalization in ['intermediate', 'full']:
+        vg_apt_ref = _electronic(VG_APTs, 'spatial', normalization)
+        assert np.max(np.abs(vg_apt_ref)) > 1e-2
+        for tensor, route in routes:
+            assert np.max(np.abs(_electronic(tensor, route, normalization) - vg_apt_ref)) < 1e-11
 
 
 def test_lu_aat_RHF_matches_determinant_routes():
     # H2O/STO-3G RHF: both LU routes against the spatial determinant route (itself checked against the analytic RHF
     # AATs), plus the spin-orbital determinant route, which is cheap for one determinant. RHF has no _SO method: the
-    # spin-orbital routes take the spatial overlaps and write them in spin orbitals. compute_SO_aats rewrites the stored
-    # overlaps in place, so it gets its own copy.
-    AATs, n = _AAT_object(moldict["H2O"], 'RHF', False)
-    aat_ref = _tensor(AATs, 'compute_spatial_aats', n, 'full')
+    # spin-orbital routes take the spatial overlaps and write them in spin orbitals. compute_SO_element rewrites the
+    # stored overlaps in place, so it gets its own copy.
+    AATs = _tensor_object(moldict["H2O"], 'RHF', False)
+    aat_ref = _electronic(AATs, 'spatial', 'full')
     assert np.max(np.abs(aat_ref)) > 1e-2
-    assert np.max(np.abs(_tensor(AATs, 'compute_spatial_aats_LU', n, 'full') - aat_ref)) < 1e-12
-    assert np.max(np.abs(_tensor(AATs, 'compute_SO_aats_LU', n, 'full') - aat_ref)) < 1e-12
-    assert np.max(np.abs(_tensor(copy.deepcopy(AATs), 'compute_SO_aats', n, 'full') - aat_ref)) < 1e-12
+    assert np.max(np.abs(_electronic(AATs, 'spatial_LU', 'full') - aat_ref)) < 1e-12
+    assert np.max(np.abs(_electronic(AATs, 'SO_LU', 'full') - aat_ref)) < 1e-12
+    assert np.max(np.abs(_electronic(copy.deepcopy(AATs), 'SO', 'full') - aat_ref)) < 1e-12
 
 
 @pytest.mark.slow
@@ -761,12 +763,12 @@ def test_SO_lu_aat_matches_SO_determinant_route(method):
     # (H2)2 has no core and few orbitals, so the original spin-orbital determinant route is affordable on a handful of
     # elements (it loops over every pair of doubles, minutes per element otherwise): the spin-orbital LU route must
     # reproduce it on the same wavefunction. The elements are the four largest of the spatial tensor.
-    AATs, n = _AAT_object(moldict["(H2)_2"], method, False)
+    AATs = _tensor_object(moldict["(H2)_2"], method, False)
     SO = _spin_orbital_copy(AATs)
-    spatial = np.abs(_tensor(AATs, 'compute_spatial_aats', n, 'full'))
+    spatial = np.abs(_electronic(AATs, 'spatial', 'full'))
     elements = [np.unravel_index(k, spatial.shape) for k in np.argsort(spatial, axis=None)[::-1][:4]]
     for normalization in ['intermediate', 'full']:
         for lambd_alpha, beta in elements:
-            aat_ref = SO.compute_SO_aats(lambd_alpha, beta, normalization=normalization)
+            aat_ref = SO.compute_SO_element(lambd_alpha, beta, normalization=normalization)
             assert abs(aat_ref) > 1e-2
-            assert abs(SO.compute_SO_aats_LU(lambd_alpha, beta, normalization=normalization) - aat_ref) < 1e-12
+            assert abs(SO.compute_SO_element_LU(lambd_alpha, beta, normalization=normalization) - aat_ref) < 1e-12

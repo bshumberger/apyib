@@ -2,6 +2,91 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 -- Displaced-state energies keep their type (branch `consolidate-fd-tensors`)
+
+- `fin_diff.compute_displaced_states`: energies collected in lists and returned as `np.array(E)` instead of filling a
+  preallocated real array. Real calculations give float64, complex ones complex128 (Im kept).
+- test_030: `test_displaced_states_gradient` asserts float64; new `test_displaced_states_magnetic_field` (RHF, field
+  steps) asserts complex128, |Im E| < 1e-12 (Hermitian Hamiltonian), E(+H) = E(-H) (time reversal), complex orbitals.
+  Mutation: the old real array and a forced complex type are each caught.
+- Measured: H2O/STO-3G in a 1e-3 field, Im E is 1e-20 to 4e-20 for RHF, MP2, CID.
+- User's script `apyib_input.py` (outside the repo): +M/2 conversion, `M_PS = I_PS + J`, and the three removed calls
+  replaced by `compute_energy_derivative`.
+
+## 2026-12-18 17:00 -- Gamma sign fixed (branch `consolidate-fd-tensors`)
+
+- `integrals.py`: removed the Theta p and Theta L transposes ("to match Titouan") in `compute_phase_space_coupling`;
+  docstring note now states the sign and the sum rules.
+- test_030: `ps_AAT_ref` and `ps_DO_AAT_ref` negated (recomputation gave exactly the negatives, new + old = 0.0).
+- test_031: translation sum rule no longer xfail; added `test_rotation_sum_rule`. Mutation: Gamma' transposes back
+  caught by both rules and the AAT reference; Gamma'' transposes back caught only by the rotation rule and the AAT.
+- Evidence: Tao 2025 Eqs. 30, 33; Duston 2024 Eqs. 84-90; Stephens 1985 Eqs. 17, 29, 43; Stephens 1987 Eqs. 8, 9, 26.
+  Paper-sign Gamma x (+M/2) matches the analytic RHF AAT in sign 10/10 (common and distributed origin, H2O/STO-3G).
+
+## 2026-12-18 14:30 -- Nuclear momentum as a Hamiltonian perturbation (branch `consolidate-fd-tensors`)
+
+- `integrals.py`: added `compute_nuclear_masses`, `PhaseSpaceCoupling`, `compute_phase_space_coupling` (the former
+  basis-free block of `Hamiltonian.__init__`, moved verbatim apart from local names; Theta p / Theta L transposes kept).
+- `hamiltonian.py`: phase-space block replaced by the `P_nuc` perturbation (`phase_space_coupling`, `T_nuc`). AO formulation archived to `attic/phase_space_atomic_orbital.py`.
+- `ps_analytic_hessian.py`: computes `phase_space_coupling` itself (`self.H.G`, `.zeta_tilde`, `.M` replaced).
+- `freq.py`: phase-space branch keyed on `momentum_Hessian is not None`. `config.py`: removed `hamiltonian`,
+  `ps_formulation`, `ps_ao_locality_factor(w)`. `fin_diff.displace`: dropped the phase-space check for `P_nuc`.
+- Tests: test_030 phase-space tests moved to basis-free Gamma with recorded references and the analytic momentum
+  Hessian; new test_031 (8 tests, one strict xfail for the Eq. 30 sum rule).
+- Oracle (H2O/STO-3G, grid 302/75): Gamma, Gamma', Gamma'', Gamma_tilde, zeta_tilde, masses, V(P), T_nuc, E(P),
+  ps AAT, ps DO AAT identical to 0.0; E(P=0) 3.3e-13 and momentum Hessian 1.6e-7 (SCF convergence noise, since P = 0
+  no longer adds a zero complex term).
+- Incident: an interrupted probe earlier this session had uncommented the Gamma^2 line in `hamiltonian.py` and not
+  restored it; found during this work, restored from my pre-edit copy (verified equal to HEAD) before the refactor.
+
+## 2026-12-18 11:30 -- Energy derivatives as data (branch `consolidate-fd-tensors`)
+
+- `perturbations.py`: `PERTURBED_PARAMETERS`, `PER_ATOM_PARAMETERS` moved here from `fin_diff.py`; added
+  `EnergyDerivative(name, stepped_parameters, sign)` (validates keys, count, sign) and `NUCLEAR_GRADIENT`,
+  `MAGNETIC_FIELD_GRADIENT`, `HESSIAN`, `LENGTH_GAUGE_APT`, `MOMENTUM_HESSIAN`, `PHASE_SPACE_AAT`.
+- `fin_diff.py`: `compute_energy_derivative(parameters, derivative, steps, components, distributed_origin,
+  num_processes, print_level)`; distributed origin raises without `magnetic_gauge_origin == 'distributed-origin'`,
+  without `F_mag`, or without a per-atom first parameter. Removed the seven property methods; `finite_difference`
+  keeps `__init__`, `compute_displaced_states`, `compute_displaced_wavefunctions` (dropped unused `molecule`, `geom`,
+  `natom` attributes).
+- `parallel.py`: removed `compute_parallel_hessian`, `compute_parallel_apt`.
+- Tests: 009/010 use the driver; test_030 now 22 tests (adds displaced-states gradient, distributed-origin row order,
+  error cases).
+
+## 2026-12-18 10:30 -- General finite-difference energy-derivative driver (branch `consolidate-fd-tensors`)
+
+- `fin_diff.py`: added `PERTURBED_PARAMETERS`, `count_components`, `displace`, `evaluate_displaced_energies`,
+  `central_difference`, `compute_energy_derivative`, `_psi4_worker_init` (moved from `parallel.py`), and
+  `finite_difference.compute_displaced_states`. `compute_Hessian`, `compute_APT`, `compute_momentum_Hessian`,
+  `compute_ps_AAT`, `compute_ps_DO_AAT` now call the driver; the two gradients and
+  `compute_displaced_wavefunctions` call `compute_displaced_states`. Signatures and returns unchanged.
+- `parallel.py`: removed `_hessian_worker`, `_apt_worker`; `compute_parallel_hessian/apt` call the driver;
+  `_displacement_worker(parameters, unperturbed_C, key, component, step)` uses `displace`.
+- Fixed: `print_level` passed positionally into `energy`'s `return_H` by the phase-space AATs.
+- New `test_030_fin_diff_energy_derivatives.py` (17 tests).
+- Oracle: every function old vs new on H2O/STO-3G (serial and parallel) identical to 0.0. Mutation: 13/13 caught.
+
+## 2026-12-18 -- Obsolete finite-difference attic scripts removed (branch `consolidate-fd-tensors`)
+
+- Removed `attic/aats.py`, `attic/rotational_strength.py`, `attic/finite_difference.py`
+  (2024 HF finite-difference AAT code, superseded by `fin_diff.py` / `fin_diff_tensors.py`).
+  Kept `attic/analytic.py` (analytic; to be judged in stage two). Cleared untracked
+  `__pycache__` files of the deleted modules.
+
+## 2026-12-17 -- Finite-difference AAT / VG APT consolidation (branch `consolidate-fd-tensors`)
+
+- Added `apyib/perturbations.py`, `apyib/fin_diff_tensors.py`, `apyib/tests/test_029_perturbations.py`.
+- `fin_diff.py`: `compute_AAT`, `compute_VG_APT` -> `compute_displaced_wavefunctions(perturbation, ...)`
+  returning `DisplacedWavefunctions`.
+- `parallel.py`: two workers and drivers -> `_displacement_worker`, `compute_parallel_tensor`
+  (returns electronic, nuclear).
+- Removed `apyib/aats.py`, `apyib/vg_apts_fd.py`. Renames: `compute_{spatial,SO}_aats[_LU]` ->
+  `compute_{spatial,SO}_element[_LU]`; `mag_*` -> `field_*`; `*_wfn` (MO coefficients) -> `*_C`;
+  `dH` -> `dF`.
+- `vcd.py`: both inline nuclear AAT loops -> `perturbations.compute_AAT_nuclear_term`.
+- Tests 011-014 moved to the new API; LU tests gain a VG APT case; comments in 020/021/025/026.
+- CLAUDE.md module table, VG APT section, test coverage; CHANGELOG Changed/Removed.
+
 ## 2026-12-17 -- RHF on the LU AAT routes (branch `lu`)
 
 - `aats.py`: `__init__` builds `overlap_uu/up/un/pu/nu` for RHF too;

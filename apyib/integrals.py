@@ -1,5 +1,7 @@
 """ Contains integrals."""
 
+from dataclasses import dataclass
+
 import psi4
 import numpy as np
 import opt_einsum as oe
@@ -208,42 +210,392 @@ def one_electron_integral(parameters, integral_type = 'overlap', spherical_trans
     # the shell you are in.
 
 
+def compute_nuclear_masses(molecule):
+    """Return the nuclear masses in units of the electron mass.
+
+    Parameters
+    ----------
+    molecule : psi4.core.Molecule
+        Molecule, including any isotopic substitutions.
+
+    Returns
+    -------
+    ndarray, shape (natom,)
+        Nuclear masses [m_e].
+    """
+    _me = psi4.qcel.constants.get("electron mass") # kg
+    _na = psi4.qcel.constants.get("Avogadro constant") # 1/mol
+    _u = 1/(1000 * _na) # kg
+    _, M, _, _, _ = molecule.to_arrays()
+    return np.array(M / (_me / _u))
 
 
+@dataclass
+class PhaseSpaceCoupling:
+    """The basis-free electron translation and rotation factors coupling nuclear momentum to the electrons.
+
+    Attributes
+    ----------
+    Gamma : ndarray, shape (natom, 3, nbf, nbf)
+        Gamma_A = Gamma'_A + Gamma''_A in the AO basis (Tao et al., J. Chem. Phys. 162, 144111 (2025), Eq. 27).
+    Gamma_translation : ndarray, shape (natom, 3, nbf, nbf)
+        Electron translation factor Gamma'_A (Eq. 33).
+    Gamma_rotation : ndarray, shape (natom, 3, nbf, nbf)
+        Electron rotation factor Gamma''_A (Eq. 37).
+    Gamma_tilde : ndarray, shape (natom, 3, nbf, nbf)
+        Solution of (Gamma_tilde S + S Gamma_tilde) / 2 = Gamma.
+    zeta_tilde : ndarray, shape (natom, 3, nbf, nbf)
+        Second derivative coupling -Gamma_tilde S Gamma_tilde, the Gamma^2 term. Not added to the Hamiltonian.
+    masses : ndarray, shape (natom,)
+        Nuclear masses [m_e].
+
+    Notes
+    -----
+    Gamma follows Eq. 33, Gamma'_A = (Theta_A p + p Theta_A) / 2i hbar = -(T - T^T)/2 with T_mn = <m|Theta_A d/dr|n>,
+    so that it carries the sign of the derivative coupling <m|d/dR_A|n>: sum_A Gamma_A = -nabla (Eq. 30) and
+    sum_A R_A x Gamma_A = -<m|r x nabla|n>, the electrons following a rigid translation or rotation of the nuclei.
+    """
+    Gamma: np.ndarray
+    Gamma_translation: np.ndarray
+    Gamma_rotation: np.ndarray
+    Gamma_tilde: np.ndarray
+    zeta_tilde: np.ndarray
+    masses: np.ndarray
 
 
+def compute_phase_space_coupling(parameters, molecule, basis_set, S):
+    """Compute the basis-free phase-space coupling Gamma on a numerical grid.
 
+    Parameters
+    ----------
+    parameters : dict
+        Calculation parameters. Required: 'spherical_grid_points', 'radial_grid_points', 'grid_pruning_scheme'.
+        Optional: 'ps_bf_partitioning_prefactor' ('charge' (default), 'mass', or 'equal'),
+        'ps_bf_locality_factor(beta)' (default 9.0), 'ps_bf_partitioning_factor(sigma)' (default 2.0).
+    molecule : psi4.core.Molecule
+        Molecule at which Gamma is evaluated.
+    basis_set : psi4.core.BasisSet
+        AO basis.
+    S : ndarray, shape (nbf, nbf)
+        AO overlap matrix.
 
+    Returns
+    -------
+    PhaseSpaceCoupling
 
+    Notes
+    -----
+    Space partitioning Theta_A (Eqs. 28, 29), Gamma' (Eq. 33), and Gamma'' (Eqs. 35, 37, 38, 41, 46) of Tao et al.,
+    J. Chem. Phys. 162, 144111 (2025). The integrals over Theta are evaluated on a Psi4 DFT grid.
+    """
+    natom = molecule.natom()
 
+    #t0 = time.time()
+    # Set Psi4 options for building the grid.
+    psi4.set_options({'dft_spherical_points': parameters['spherical_grid_points']})
+    psi4.set_options({'dft_radial_points': parameters['radial_grid_points']})
+    psi4.set_options({'dft_pruning_scheme': parameters['grid_pruning_scheme']})
 
+    basis = basis_set #psi4.core.BasisSet.build(mol, "ORBITAL", "cc-pvtz")
+    nbf = basis.nbf()
 
+    # --- Step 1: Build the grid infrastructure ---
+    # Psi4 builds DFT grids through VBase, which requires a
+    # density functional. We use SVWN (a simple LDA functional)
+    # as a dummy — we only care about the grid, not the functional.
+    sup = psi4.driver.dft.build_superfunctional("SVWN", True)[0]
+    Vpot = psi4.core.VBase.build(basis, sup, "RV")
+    Vpot.initialize()
 
+    # --- Step 2: Build the basis function evaluator ---
+    # RKSFunctions evaluates basis functions (and optionally their
+    # gradients) at grid points. It needs three things:
+    #   - the basis set
+    #   - the max number of points in any single block
+    #   - the total number of basis functions
+    nblocks = Vpot.nblocks()
+    npoints_max = max(Vpot.get_block(b).npoints() for b in range(nblocks))
+    point_func = psi4.core.RKSFunctions(basis, npoints_max, nbf)
 
+    # set_ansatz controls what Psi4 computes at each grid point:
+    #   0 = LDA:  only basis function values (PHI)
+    #   1 = GGA:  values + first derivatives (PHI, PHI_X, PHI_Y, PHI_Z)
+    #   2 = meta: values + first and second derivatives
+    point_func.set_ansatz(1)
 
+    # set_deriv is redundant with set_ansatz but explicitly requests
+    # the derivative level for the basis functions themselves.
+    point_func.set_deriv(1)
 
+    # set_pointers gives the evaluator a density matrix. We pass a
+    # zero matrix because we do not need density-dependent quantities —
+    # we only want the raw basis function values and gradients.
+    D_zero = psi4.core.Matrix(nbf, nbf)
+    point_func.set_pointers(D_zero)
 
+    # --- Step 3: Loop over blocks and collect everything ---
+    # Psi4 organizes grid points into "blocks" of spatially nearby
+    # points. Within each block, only a subset of basis functions
+    # are nonzero (those centered on nearby atoms). This is the
+    # "extent screening" that makes DFT integration efficient.
+    #
+    # For each block, functions_local_to_global() returns the indices
+    # of the basis functions that are nonzero in that block. The
+    # arrays returned by basis_values() use this LOCAL indexing.
 
+    all_coords = []
+    all_weights = []
+    all_phi = []
+    all_phi_x = []
+    all_phi_y = []
+    all_phi_z = []
 
+    for b in range(nblocks):
+        block = Vpot.get_block(b)
+        npts_b = block.npoints()
 
+        # Grid point coordinates (in bohr) and integration weights.
+        x = np.array(block.x())
+        y = np.array(block.y())
+        z = np.array(block.z())
+        w = np.array(block.w())
+        all_coords.append(np.column_stack([x, y, z]))
+        all_weights.append(w)
 
+        # Evaluate basis functions and gradients at this block's points.
+        point_func.compute_points(block)
 
+        # functions_local_to_global maps local index -> global basis index.
+        # Example: if lto = [0, 3, 7], then local column 0 in the PHI
+        # array corresponds to global basis function 0, local column 1
+        # corresponds to global basis function 3, etc.
+        lto = block.functions_local_to_global()
+        nlocal = len(lto)
 
+        # Extract the values. The arrays have shape (npoints_max, nlocal)
+        # but only the first npts_b rows contain data for this block.
+        phi_block   = np.array(point_func.basis_values()["PHI"])[:npts_b, :nlocal]
+        phi_x_block = np.array(point_func.basis_values()["PHI_X"])[:npts_b, :nlocal]
+        phi_y_block = np.array(point_func.basis_values()["PHI_Y"])[:npts_b, :nlocal]
+        phi_z_block = np.array(point_func.basis_values()["PHI_Z"])[:npts_b, :nlocal]
 
+        # Scatter the local arrays into full-size (npts_b, nbf) arrays.
+        # Basis functions not in lto are zero at all points in this block.
+        phi_full   = np.zeros((npts_b, nbf))
+        phi_x_full = np.zeros((npts_b, nbf))
+        phi_y_full = np.zeros((npts_b, nbf))
+        phi_z_full = np.zeros((npts_b, nbf))
+        for i_local, i_global in enumerate(lto):
+            phi_full[:, i_global]   = phi_block[:, i_local]
+            phi_x_full[:, i_global] = phi_x_block[:, i_local]
+            phi_y_full[:, i_global] = phi_y_block[:, i_local]
+            phi_z_full[:, i_global] = phi_z_block[:, i_local]
 
+        all_phi.append(phi_full)
+        all_phi_x.append(phi_x_full)
+        all_phi_y.append(phi_y_full)
+        all_phi_z.append(phi_z_full)
 
+    # --- Step 4: Concatenate blocks into flat arrays ---
+    coords  = np.vstack(all_coords)    # shape (npts_total, 3)
+    weights = np.concatenate(all_weights)  # shape (npts_total,)
+    phi     = np.vstack(all_phi)       # shape (npts_total, nbf)
+    phi_x   = np.vstack(all_phi_x)    # shape (npts_total, nbf)
+    phi_y   = np.vstack(all_phi_y)    # shape (npts_total, nbf)
+    phi_z   = np.vstack(all_phi_z)    # shape (npts_total, nbf)
 
+    npts_total = len(weights)
+    #print(f"Grid points: {npts_total}, Basis functions: {nbf}")
 
+    ## Testing numerical evaluation with overlap integrals.
+    #mints = psi4.core.MintsHelper(basis)
+    #S_analytic = mints.ao_overlap().np
+    #S_numerical = np.einsum('g,gm,gn->mn', weights, phi, phi)
+    #max_error = np.max(np.abs(S_analytic - S_numerical))
+    #print("Analytic AO Overlap Matrix:")
+    #print(S_analytic)
+    #print("Numerical AO Overlap Matrix:")
+    #print(S_numerical)
 
+    ## Checking to see if Psi4 integrals include a minus sign on nabla.
+    #mints = psi4.core.MintsHelper(basis)
+    #nabla_analytic = mints.ao_nabla()
+    #for z in range(3):
+    #    nabla_analytic[z] = nabla_analytic[z].np
+    #nabla_x_numerical = oe.contract('g,gm,gn->mn', weights, phi, phi_x)
+    #nabla_y_numerical = oe.contract('g,gm,gn->mn', weights, phi, phi_y)
+    #nabla_z_numerical = oe.contract('g,gm,gn->mn', weights, phi, phi_z)
+    #nabla_error_x = nabla_analytic[0] - nabla_x_numerical
+    #nabla_error_y = nabla_analytic[1] - nabla_y_numerical
+    #nabla_error_z = nabla_analytic[2] - nabla_z_numerical
+    #print("Analytic AO Nabla X Error:")
+    #print(nabla_error_x)
+    #print("Analytic AO Nabla Y Error:")
+    #print(nabla_error_y)
+    #print("Analytic AO Nabla Z Error:")
+    #print(nabla_error_z)
+    ## Conclusion: No sign on nabla integrals.
 
+    ## Checking to see if Psi4 integrals include a minus sign on angular momentum.
+    #mints = psi4.core.MintsHelper(basis)
+    #am_analytic = mints.ao_angular_momentum()
+    #for z in range(3):
+    #    am_analytic[z] = am_analytic[z].np
+    #am_x_numerical = -(oe.contract('g,gm,g,gn->mn', weights, phi, coords[:,1], phi_z) - oe.contract('g,gm,g,gn->mn', weights, phi, coords[:,2], phi_y))
+    #am_y_numerical = -(oe.contract('g,gm,g,gn->mn', weights, phi, coords[:,2], phi_x) - oe.contract('g,gm,g,gn->mn', weights, phi, coords[:,0], phi_z))
+    #am_z_numerical = -(oe.contract('g,gm,g,gn->mn', weights, phi, coords[:,0], phi_y) - oe.contract('g,gm,g,gn->mn', weights, phi, coords[:,1], phi_x))
+    #am_error_x = am_analytic[0] - am_x_numerical
+    #am_error_y = am_analytic[1] - am_y_numerical
+    #am_error_z = am_analytic[2] - am_z_numerical
+    #print("Analytic AO AM X Error:")
+    #print(am_error_x)
+    #print("Analytic AO AM Y Error:")
+    #print(am_error_y)
+    #print("Analytic AO AM Z Error:")
+    #print(am_error_z)
+    ## Conclusion: Sign is included on anuglar momentum integrals.
 
+    # Nuclear positions (bohr), charges, and masses (electron masses).
 
+    R, _, _, Q, _ = molecule.to_arrays()
+    R = np.array(R)
+    M = compute_nuclear_masses(molecule)
 
+    #print(Q/np.sum(Q))
+    #print(M/np.sum(M))
 
+    # Setting up the phase-space locality and partitioning parameters and partitioning prefactor.
+    if parameters.get('ps_bf_partitioning_prefactor', None) == None:
+        prefactor = Q.copy()
+        print("Using default prefactor selection, i.e. charge.")
+    elif parameters.get('ps_bf_partitioning_prefactor', None) == 'charge':
+        prefactor = Q.copy()
+    elif parameters.get('ps_bf_partitioning_prefactor', None) == 'mass':
+        prefactor = M.copy()
+    elif parameters.get('ps_bf_partitioning_prefactor', None) == 'equal':
+        prefactor = np.ones_like(Q)
 
+    if parameters.get('ps_bf_locality_factor(beta)', None) == None:
+        beta = 9.0
+        print("Using default locality parameter, i.e. beta = 9.0.")
+    else:
+        beta = parameters.get('ps_bf_locality_factor(beta)')
 
+    if parameters.get('ps_bf_partitioning_factor(sigma)', None) == None:
+        sigma = 2.0
+        print("Using default partitioning parameter, i.e. sigma = 2.0.")
+    else:
+        sigma = parameters.get('ps_bf_partitioning_factor(sigma)')
 
+    # Building the space-partitioning operator, theta.
+    coords_diff = coords[:, None, :] - R[None, :, :] # (npts, natom, 3)
+    dist_2 = np.sum(coords_diff**2, axis=2) # (npts, natom)
+    theta_numerator = prefactor[None, :] * np.exp(-dist_2 / sigma**2 ) # (npts, natom)
+    theta_denominator = theta_numerator.sum(axis=1, keepdims=True)  # (npts, natom)
+    theta = theta_numerator / theta_denominator # (npts, natom)
 
+    # Numerically integrating the < mu | theta p | nu > integral.
+    theta_px = oe.contract('r,rm,ra,rn->amn', weights, phi, theta, phi_x)
+    theta_py = oe.contract('r,rm,ra,rn->amn', weights, phi, theta, phi_y)
+    theta_pz = oe.contract('r,rm,ra,rn->amn', weights, phi, theta, phi_z)
 
+    # Building the Gamma' integrals.
+    G1 = np.zeros((natom,3,nbf,nbf))
+    for A in range(natom):
+        G1[A][0] -= 0.5 * (theta_px[A] - theta_px[A].T)
+        G1[A][1] -= 0.5 * (theta_py[A] - theta_py[A].T)
+        G1[A][2] -= 0.5 * (theta_pz[A] - theta_pz[A].T)
 
+    # Building the locality factor, zeta
+    zeta = np.zeros((natom,natom))
+    for A in range(natom):
+        for B in range(natom):
+            zeta[A][B] += M[A] * np.exp(-np.linalg.norm(R[A] - R[B])**2 / beta**2)
 
+    # Building J.
+    L = np.zeros((natom,3,nbf,nbf))
+    J = np.zeros((natom,3,nbf,nbf))
+    for A in range(natom):
+        L[A][0] += oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,1], theta[:,A], phi_z)
+        L[A][0] -= oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,2], theta[:,A], phi_y)
+        L[A][1] += oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,2], theta[:,A], phi_x)
+        L[A][1] -= oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,0], theta[:,A], phi_z)
+        L[A][2] += oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,0], theta[:,A], phi_y)
+        L[A][2] -= oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,1], theta[:,A], phi_x)
+        J[A][0] -= 0.5 * (L[A][0] - L[A][0].T)
+        J[A][1] -= 0.5 * (L[A][1] - L[A][1].T)
+        J[A][2] -= 0.5 * (L[A][2] - L[A][2].T)
+
+    #for A in range(natom):
+    #    for alpha in range(3):
+    #        print(J[A][alpha])
+
+    # Build the local average position, R^0.
+    R_0_numerator = oe.contract('ab,ac->bc', zeta, R)
+    R_0_denominator = oe.contract('ab->b', zeta)
+    R_0 = np.zeros((natom,3))
+    for B in range(natom):
+        R_0[B] = R_0_numerator[B] / R_0_denominator[B]
+
+    # TEST: Testing the local average position using eq. 40.
+    assert np.allclose(oe.contract('ab,ac->bc', zeta, R) - oe.contract('ab,bc->bc', zeta, R_0), 0, atol=1e-10)
+
+    # Building the moment of inertia like tensor, K.
+    K = np.zeros((natom,3,3))
+    for B in range(natom):
+        X0_TX0 = np.eye(3) * oe.contract('a,a->', R_0[B], R_0[B])
+        X0X0_T = oe.contract('a,b->ab', R_0[B], R_0[B])
+        for A in range(natom):
+            X_TX = np.eye(3) * oe.contract('a,a->', R[A], R[A])
+            XX_T = oe.contract('a,b->ab', R[A], R[A])    
+            K[B] += zeta[A][B] * ((X_TX - X0_TX0) - (XX_T - X0X0_T))
+    #print("K Matrix:")
+    #print(K)
+
+    # Compute K^-1 J for Gamma". Using np.linalg.lstsq() to accomadate linear molecules.
+    #K_inv_J = oe.contract('abc,acmn->abmn', np.linalg.inv(K), J)
+    K_inv_J = np.zeros((natom, 3, nbf, nbf))
+    for B in range(natom):
+        J_flat = J[B].reshape(3, nbf * nbf)
+        x, _, _, _ = np.linalg.lstsq(K[B], J_flat, rcond=None)
+        K_inv_J[B] = x.reshape(3, nbf, nbf)
+
+    # Computing Gamma".
+    G2 = np.zeros((natom,3,nbf,nbf))
+    for A in range(natom):
+        for B in range(natom):
+            G2[A][0] -= zeta[A][B] * ((R[A][1] - R_0[B][1]) * K_inv_J[B][2] - (R[A][2] - R_0[B][2]) * K_inv_J[B][1])
+            G2[A][1] -= zeta[A][B] * ((R[A][2] - R_0[B][2]) * K_inv_J[B][0] - (R[A][0] - R_0[B][0]) * K_inv_J[B][2])
+            G2[A][2] -= zeta[A][B] * ((R[A][0] - R_0[B][0]) * K_inv_J[B][1] - (R[A][1] - R_0[B][1]) * K_inv_J[B][0])
+
+    # Compute total Gamma.
+    G = G1 + G2
+    #print("G1")
+    #print(G1)
+    #print("G2")
+    #print(G2)
+
+    # Building Gamma tilde.
+    G_tilde = np.zeros((natom,3,nbf,nbf))
+
+    # Compute the diagonalized overlap matrix, s.
+    s, U = np.linalg.eigh(S)
+
+    # Compute Gamma tilde.
+    G_tilde_denominator = np.zeros((nbf,nbf))
+    for lambd in range(nbf):
+        for sigma in range(nbf):
+            G_tilde_denominator[lambd][sigma] += (s[lambd] + s[sigma])
+    G_tilde = 2.0 * oe.contract('ms,absl,ln->abmn', U, oe.contract('lm,abmn,ns->abls', U.T, G, U) / G_tilde_denominator, U.T)
+
+    # TEST: Testing Gamma tilde's relationship to Gamma with eq. 26.
+    for A in range(natom):
+        for alpha in range(3):
+            GSSG = 0.5 * (G_tilde[A][alpha] @ S + S @ G_tilde[A][alpha])
+            assert np.allclose(GSSG - G[A][alpha], 0, atol=1e-12)
+
+    # Compute the second derivative coupling (SDC) integral, zeta tilde.
+    zeta_tilde = - oe.contract('abml,ls,absn->abmn', G_tilde, S, G_tilde)
+
+    return PhaseSpaceCoupling(Gamma=G, Gamma_translation=G1, Gamma_rotation=G2, Gamma_tilde=G_tilde,
+                              zeta_tilde=zeta_tilde, masses=M)
