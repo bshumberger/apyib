@@ -54,10 +54,15 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       `compute_RHF_APTs_VG` (identical to 1e-16). `vcd.py` takes `AAT_electronic, AAT_nuclear` (and `gauge` in
       `compute_vcd_from_input`, applying Stephens 1987 Eq. 26); LGOI is common-origin only (Eq. 30, user-confirmed).
       test_033 (13 tests), mutations 13/13. Done 2026-12-21 15:02; committed with the -m^n . B term below.
-- [ ] TO-DO (2026-12-21): `FiniteDifferenceTensor.compute_nuclear_term` ignores `parameters['gauge_origin']`: with
-      the magnetic origin moved, its electronic part follows the new origin but its nuclear part stays at the
-      coordinate origin (for H2O, rows of the atom at the origin get 0.286 instead of 0). Fix: measure R from the
-      gauge origin when one is set, plus a test. Found writing test_033.
+- [x] 2026-12-21 17:34 (user-approved): `FiniteDifferenceTensor.compute_nuclear_term` now measures R from the gauge origin.
+      The rule lives once in `perturbations.compute_magnetic_gauge_origin`, used by the tensor and by the -m^n . B
+      term in hamiltonian.py. test_033 checks the finite-difference nuclear part with the origin on each atom against
+      1/4 eps (R - R_A) Z by hand; test_029 checks the rule. Mutations 5/5.
+- [ ] Note: hamiltonian.py silently ignores `gauge_origin` unless `magnetic_gauge_origin == 'distributed-origin'`.
+      Pre-existing; a raise may be preferable. Not changed.
+- [ ] Stage D (user-approved 2026-12-21): MP2 AAT and VG APT into `AnalyticTensor`, keeping the canonical and
+      non-canonical term lists as they are; distributed origin for MP2, field response built per atom inside the
+      nuclear loop.
 - [x] 2026-12-21 (user-approved): `E_nuc` gains -m^n . B, m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston 2024,
       Eq. 49), when both `P_nuc` and `F_mag` are set. The finite-difference PHASE_SPACE_AAT now includes Duston's nuclear
       part Z/(2M) eps R (Eq. 58); times +M/2 that is Stephens's J. Distributed origin: zero. Tests in 031 (by hand) and

@@ -64,6 +64,30 @@ ORBITAL_RESPONSE = {'geom': OrbitalResponse('nuclear position', imaginary=False,
                     'P_nuc': OrbitalResponse('nuclear momentum', imaginary=True, basis_dependent=False)}
 
 
+def compute_magnetic_gauge_origin(parameters):
+    """Return the magnetic gauge origin R_O the Hamiltonian uses, in bohr.
+
+    Parameters
+    ----------
+    parameters : dict
+        Calculation parameters.
+
+    Returns
+    -------
+    R_O : ndarray, shape (3,)
+        parameters['gauge_origin'] when parameters['magnetic_gauge_origin'] is 'distributed-origin' and a gauge origin
+        is given; the coordinate origin otherwise.
+
+    Notes
+    -----
+    The one place the rule is written, so the electronic magnetic operator and every nuclear term measured from the
+    gauge origin (the nuclear AAT, the nuclear magnetic moment) use the same R_O.
+    """
+    if parameters.get('magnetic_gauge_origin') == 'distributed-origin' and parameters.get('gauge_origin') is not None:
+        return np.asarray(parameters['gauge_origin'], dtype=float)
+    return np.zeros(3)
+
+
 def compute_AAT_nuclear_term(geom, Z):
     """Compute the nuclear contribution to the atomic axial tensor.
 

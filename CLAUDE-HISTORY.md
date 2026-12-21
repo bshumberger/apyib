@@ -2,6 +2,14 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 17:34 -- Finite-difference nuclear AAT measured from the gauge origin (branch `analytic-cphf`)
+
+- `perturbations.compute_magnetic_gauge_origin(parameters)`: new; the gauge origin rule in one place.
+- `fin_diff_tensors.FiniteDifferenceTensor`: stores `gauge_origin`; `compute_nuclear_term` passes `geom - gauge_origin`.
+- `hamiltonian.py`: the -m^n . B term uses the new function (same rule as before).
+- Tests: `test_029::test_magnetic_gauge_origin`; `test_033::test_distributed_origin_matches_finite_difference` now
+  checks the finite-difference nuclear part against 1/4 eps (R - R_A) Z written out by hand. Mutations 5/5.
+
 ## 2026-12-21 -- Nuclear magnetic moment in E_nuc (branch `analytic-cphf`, user-approved)
 
 - `hamiltonian.py`: with `P_nuc` and `F_mag` set, `E_nuc -= m^n . B`, m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A, R_O

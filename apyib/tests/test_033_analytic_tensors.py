@@ -61,17 +61,26 @@ def test_common_origin_matches_finite_difference(perturbation, orbitals, freeze_
 
 def test_distributed_origin_matches_finite_difference():
     # Row block of atom A from a finite difference with the magnetic origin on A. The nuclear part is zero: each atom
-    # sits at its own origin. (FiniteDifferenceTensor's nuclear term ignores gauge_origin, so only its electronic part
-    # is compared; see CLAUDE-CURRENT.md.)
+    # sits at its own origin.
     psi4.core.be_quiet()
     parameters = _parameters('H2O')
     electronic, nuclear = AnalyticTensor(parameters, MAGNETIC_FIELD).compute_tensor(gauge='distributed-origin')
     geom = np.array(psi4.geometry(parameters['geom']).geometry().np)
+    Z = np.array([8.0, 1.0, 1.0])
     for A in range(len(geom)):
         shifted = dict(parameters, magnetic_gauge_origin='distributed-origin', gauge_origin=list(geom[A]))
-        fd_electronic, _ = _finite_difference_tensor(shifted, MAGNETIC_FIELD)
+        fd_electronic, fd_nuclear = _finite_difference_tensor(shifted, MAGNETIC_FIELD)
         rows = slice(3 * A, 3 * A + 3)
         assert np.max(np.abs(electronic[rows] - fd_electronic[rows])) < 1e-6
+        # The finite-difference nuclear part is measured from the same origin, R_A: J = 1/4 eps (R_lambda - R_A) Z,
+        # written out row by row. Atom A's own rows vanish; the others do not, so the shift is really tested.
+        expected = np.zeros((3 * len(geom), 3))
+        for lambd in range(len(geom)):
+            x, y, z = (geom[lambd] - geom[A]) * Z[lambd] / 4
+            expected[3 * lambd:3 * lambd + 3] = [[0, z, -y], [-z, 0, x], [y, -x, 0]]
+        assert np.max(np.abs(expected)) > 0.1
+        assert not expected[rows].any()
+        assert np.max(np.abs(fd_nuclear - expected)) < 1e-12
     assert not nuclear.any()
 
 

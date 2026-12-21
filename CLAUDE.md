@@ -301,7 +301,7 @@ The generated unfactored residuals are kept in that test file as
 `_generated_lambda_singles` / `_generated_lambda_doubles`. They are the oracle for the
 factored implementation and share no algebra with it, so they are not dead code. That last test exists because DIIS extrapolates to where the error vector vanishes regardless of the step it is given, so a wrong update still reaches the right answer with DIIS on and diverges without it.
 
-The analytic RHF tensors are covered by `test_033_analytic_tensors.py`: the AAT and VG APT against finite difference (canonical and non-canonical, frozen core on and off), the distributed-origin AAT against finite differences with the origin on each atom, the exact origin shift I^common = I^DO + (1/4) eps Y P^VG (electronic and nuclear), the shift term by hand, `vcd.py` giving the same rotational strengths in both gauges, and the raises.
+The analytic RHF tensors are covered by `test_033_analytic_tensors.py`: the AAT and VG APT against finite difference (canonical and non-canonical, frozen core on and off), the distributed-origin AAT against finite differences with the origin on each atom (the finite-difference nuclear part checked by hand against 1/4 eps (R - R_A) Z), the exact origin shift I^common = I^DO + (1/4) eps Y P^VG (electronic and nuclear), the shift term by hand, `vcd.py` giving the same rotational strengths in both gauges, and the raises.
 
 Finite-difference AAT coverage lives in `test_011_AAT.py` (including the LU routes, for the VG APT too), `test_012_AAT_SO.py`, and `test_013_AAT_parallel.py`; `test_029_perturbations.py` checks the nuclear terms by hand.
 

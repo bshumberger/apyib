@@ -132,6 +132,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The minimum is now Python 3.11; CI tests 3.11 and 3.12.
 
 ### Fixed
+- `FiniteDifferenceTensor.compute_nuclear_term` measured nuclear positions from
+  the coordinate origin even when `gauge_origin` moved the magnetic origin, so the
+  electronic and nuclear parts referred to different origins. Both now use
+  `perturbations.compute_magnetic_gauge_origin`.
 - `finite_difference.compute_displaced_states` stored the total energies in a
   real array, dropping the imaginary part of a complex energy (magnetic field,
   nuclear momentum) with a ComplexWarning. The array now takes the energies'

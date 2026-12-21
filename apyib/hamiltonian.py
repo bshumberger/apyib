@@ -4,7 +4,7 @@ import psi4
 import numpy as np
 import opt_einsum as oe
 from apyib.integrals import compute_nuclear_masses, compute_phase_space_coupling
-from apyib.perturbations import LEVI_CIVITA
+from apyib.perturbations import LEVI_CIVITA, compute_magnetic_gauge_origin
 
 class Hamiltonian(object):
     """
@@ -154,10 +154,7 @@ class Hamiltonian(object):
             # -mu^n . F is added through nuclear_repulsion_energy. The term is bilinear in P and B, so it vanishes when
             # either is zero; its mixed derivative is Duston's nuclear term Z_A/(2 M_A) eps R_A (Eq. 58).
             if M_field:
-                R_O = np.zeros(3)
-                if parameters.get('magnetic_gauge_origin') == 'distributed-origin' and parameters.get('gauge_origin') is not None:
-                    R_O = np.asarray(parameters['gauge_origin'], dtype=float)
-                R = np.array(self.molecule.geometry().np) - R_O
+                R = np.array(self.molecule.geometry().np) - compute_magnetic_gauge_origin(parameters)
                 Z = np.array([self.molecule.Z(A) for A in range(self.molecule.natom())])
                 nuclear_magnetic_moment = oe.contract('bgd,a,ag,ad->b', LEVI_CIVITA, Z / (2.0 * M), R, P_nuc)
                 self.E_nuc -= nuclear_magnetic_moment @ np.asarray(parameters['F_mag'], dtype=float)

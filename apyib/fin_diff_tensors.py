@@ -8,6 +8,7 @@ from apyib.utils import compute_mo_overlap
 from apyib.utils import compute_so_overlap
 from apyib.utils import lu_factorization
 from apyib.hamiltonian import Hamiltonian
+from apyib.perturbations import compute_magnetic_gauge_origin
 
 
 
@@ -86,6 +87,7 @@ class FiniteDifferenceTensor(object):
         geom, _, _, Z, _ = H.molecule.to_arrays()
         self.geom = geom
         self.Z = Z
+        self.gauge_origin = compute_magnetic_gauge_origin(parameters)
         self.nbf = wfn.nbf
         self.ndocc = wfn.ndocc
         self.nfzc = wfn.H.basis_set.n_frozen_core()
@@ -1656,7 +1658,8 @@ class FiniteDifferenceTensor(object):
 
     def compute_nuclear_term(self):
         """Return the nuclear part of the tensor, shape (3 * natom, 3), from perturbation.compute_nuclear_term."""
-        return self.perturbation.compute_nuclear_term(self.geom, self.Z)
+        # Positions measured from the gauge origin the electronic part was computed about (no effect on the VG APT).
+        return self.perturbation.compute_nuclear_term(self.geom - self.gauge_origin, self.Z)
 
 
 
