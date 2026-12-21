@@ -251,9 +251,9 @@ class PhaseSpaceCoupling:
 
     Notes
     -----
-    Open question (2026-12-18): the Theta p and Theta L integrals are transposed before antisymmetrizing ("to match
-    Titouan's results"), which multiplies Gamma by -1 relative to Eq. 33; sum_A Gamma'_A comes out as +nabla rather
-    than the -nabla of Eq. 30. See CLAUDE-CURRENT.md.
+    Gamma follows Eq. 33, Gamma'_A = (Theta_A p + p Theta_A) / 2i hbar = -(T - T^T)/2 with T_mn = <m|Theta_A d/dr|n>,
+    so that it carries the sign of the derivative coupling <m|d/dR_A|n>: sum_A Gamma_A = -nabla (Eq. 30) and
+    sum_A R_A x Gamma_A = -<m|r x nabla|n>, the electrons following a rigid translation or rotation of the nuclei.
     """
     Gamma: np.ndarray
     Gamma_translation: np.ndarray
@@ -499,12 +499,6 @@ def compute_phase_space_coupling(parameters, molecule, basis_set, S):
     theta_py = oe.contract('r,rm,ra,rn->amn', weights, phi, theta, phi_y)
     theta_pz = oe.contract('r,rm,ra,rn->amn', weights, phi, theta, phi_z)
 
-    # Transposing Gamma' to match Titouan's results. This goes against my understanding of the theory. Awaiting verification.
-    for A in range(natom):
-        theta_px[A] = theta_px[A].T #
-        theta_py[A] = theta_py[A].T #
-        theta_pz[A] = theta_pz[A].T #
-
     # Building the Gamma' integrals.
     G1 = np.zeros((natom,3,nbf,nbf))
     for A in range(natom):
@@ -528,10 +522,6 @@ def compute_phase_space_coupling(parameters, molecule, basis_set, S):
         L[A][1] -= oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,0], theta[:,A], phi_z)
         L[A][2] += oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,0], theta[:,A], phi_y)
         L[A][2] -= oe.contract('r,rm,r,r,rn->mn', weights, phi, coords_diff[:,A,1], theta[:,A], phi_x)
-        # Transposing Gamma'' to match Titouan's results. This goes against my understanding of the theory. Awaiting verification.
-        L[A][0] = L[A][0].T #
-        L[A][1] = L[A][1].T #
-        L[A][2] = L[A][2].T #
         J[A][0] -= 0.5 * (L[A][0] - L[A][0].T)
         J[A][1] -= 0.5 * (L[A][1] - L[A][1].T)
         J[A][2] -= 0.5 * (L[A][2] - L[A][2].T)

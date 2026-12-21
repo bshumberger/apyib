@@ -95,12 +95,26 @@ def test_Gamma_tilde(coupling):
     assert np.max(np.abs(coupling.zeta_tilde + G_tilde @ S @ G_tilde)) < 1e-12
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Open question (2026-12-18): the Theta p integrals are transposed before antisymmetrizing ('to match Titouan's "
-    "results'), which multiplies Gamma' by -1, so sum_A Gamma'_A = +nabla. Remove this mark if the sign is fixed."))
 def test_translation_factor_sum_rule(coupling):
     # sum_A Gamma'_A = p / (i hbar) = -nabla (Eqs. 30 and 33), with nabla_mn = <m|d/dr|n> (Psi4 ao_nabla). The grid
     # error of this sum is ~3e-7 on the (302, 75) grid.
     basis = psi4.core.BasisSet.build(psi4.geometry(moldict["H2O"]), 'BASIS', 'STO-3G')
     nabla = np.array([component.np for component in psi4.core.MintsHelper(basis).ao_nabla()])
     assert np.max(np.abs(coupling.Gamma_translation.sum(axis=0) + nabla)) < 1e-5
+
+
+def test_rotation_sum_rule(coupling):
+    # Rotating all nuclei rigidly rotates the electrons, so sum_A R_A x d/dR_A = -r x nabla acting on the electrons, and
+    # Gamma, which stands in for d/dR_A, must satisfy sum_A R_A x Gamma_A = -<m|r x nabla|n> (Tao et al. 2025, with
+    # L = -i hbar r x nabla). Gamma' alone does not satisfy this; Gamma'' supplies the rest, so this fixes the sign of
+    # Gamma'' as the translation rule fixes Gamma'. Psi4's ao_angular_momentum is -<m|r x nabla|n> (checked against a
+    # grid integral of r x nabla, 2026-12-18), so the target is +ao_angular_momentum. The grid error is ~4e-7.
+    molecule = psi4.geometry(moldict["H2O"])
+    R = molecule.geometry().np
+    r_x_nabla = -np.array([component.np for component in psi4.core.MintsHelper(
+        psi4.core.BasisSet.build(molecule, 'BASIS', 'STO-3G')).ao_angular_momentum()])
+    Gamma = coupling.Gamma
+    R_x_Gamma = np.array([np.einsum('a,amn->mn', R[:, (k + 1) % 3], Gamma[:, (k + 2) % 3])
+                          - np.einsum('a,amn->mn', R[:, (k + 2) % 3], Gamma[:, (k + 1) % 3]) for k in range(3)])
+    assert np.max(np.abs(R_x_Gamma)) > 1e-2
+    assert np.max(np.abs(R_x_Gamma + r_x_nabla)) < 1e-5

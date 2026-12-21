@@ -98,6 +98,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The minimum is now Python 3.11; CI tests 3.11 and 3.12.
 
 ### Fixed
+- The basis-free phase-space coupling Gamma had the opposite sign to Tao et al.,
+  JCP 162, 144111 (2025), Eq. 33: the Theta p and Theta L integrals were
+  transposed before antisymmetrizing. Gamma now satisfies the translation and
+  rotation sum rules, and the phase-space AATs change sign. Converting them to
+  Stephens's AAT takes +M/2.
 - `compute_ps_AAT` and `compute_ps_DO_AAT` passed `print_level` as `energy`'s
   `return_H` argument, so any `print_level > 0` crashed.
 

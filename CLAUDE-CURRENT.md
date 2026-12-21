@@ -4,19 +4,19 @@ Current status and open items. Newest first; dates absolute.
 
 ## 2026-12-18 14:30 -- Phase space as a nuclear-momentum perturbation (branch `consolidate-fd-tensors`)
 
-Committed b449d82 (general driver) and 6a9dbca (energy derivatives as data). Uncommitted: `P_nuc` as a Hamiltonian
-perturbation, basis-free Gamma in `integrals.py`, AO formulation archived. Branch not pushed.
+Committed b449d82 (general driver), 6a9dbca (energy derivatives as data), d7453e0 (`P_nuc` as a Hamiltonian
+perturbation). Uncommitted: Gamma transposes removed. Branch not pushed.
 
 ### TO-DO
 
-- [ ] **Gamma sign (open, user to decide).** The basis-free Theta p and Theta L integrals are transposed before
-      antisymmetrizing ("to match Titouan's results"); that multiplies Gamma by -1 relative to Tao et al. 2025 Eq. 33,
-      so sum_A Gamma'_A = +nabla instead of -nabla (Eq. 30), opposite to the archived AO code's own assertion. The AO
-      and basis-free phase-space AATs have opposite signs (10/10 elements). Derivation: d<m>/dP_A = (2/M_A)
-      Im<dPsi/dR_A|dPsi/dH>, so I_Stephens = +(M/2) x phase-space AAT; the user's scripts use -M/2. With -M/2 the
-      transposed basis-free AAT matches the analytic MFP AAT in sign (10/10), the AO one does not (0/10): two
-      compensating sign flips. Proposed fix: drop the six transposes in `compute_phase_space_coupling`, use +M/2 in
-      the conversion, flip the AAT references in test_030, remove the xfail in test_031.
+- [ ] User's script `~/Documents/Projects/phase_space_VCD/initial_hf_testing/apyib_input.py` (user's to change): with
+      the transposes gone, the conversion to Stephens's AAT must be +M/2 for both gauges (lines 206-207) and the
+      common origin `M_PS = I_PS + J`. Derivation: Duston 2024 Eq. 90 with I = <dpsi/dX|dpsi/dH> purely imaginary
+      (Stephens 1987 Eq. 8) and R = hbar^2 Im[P.M] (Eq. 9) gives Im I = +(M/2) d<m>/dP; the nuclear moment
+      (Stephens 1985 Eq. 17) converts to J with the same +M/2. Keeping -M/2 reproduces the paper-Gamma numbers with the
+      wrong electronic-vs-nuclear sign.
+- [ ] Titouan's rotational strengths are opposite to Gaussian and apyib on nearly every mode, with matching sizes:
+      a global sign on his side (e.g. <0|mu_mag|1> in place of <1|mu_mag|0> in Stephens 1985 Eq. 43). Not checked.
 - [ ] Theta uses one sigma for all atoms; Tao et al. 2024 (JCP 161, 204107) use per-atom sigma_A (1/sigma^2 = 3.79 H,
       3.27 C, 2.42 O) with mass prefactors, and Tao et al. 2025 use beta = 2 sqrt(2) sigma. A per-atom sigma would be
       the general form.
@@ -28,6 +28,10 @@ perturbation, basis-free Gamma in `integrals.py`, AO formulation archived. Branc
 - [ ] `compute_displaced_states` stores the total energy in a real array; in a magnetic field the energy is complex
       and the imaginary part is dropped with a ComplexWarning (as before). Needs decision whether it is meant to be real.
 - [ ] Stage two (analytic consolidation, general CPHF) still pending.
+- [x] 2026-12-18: Gamma sign settled. The Theta p / Theta L transposes ("to match Titouan") were removed; Gamma now
+      follows Tao et al. 2025 Eq. 33 (Titouan's get_ETF/get_Jmat use the same sign) and satisfies the translation
+      (Eq. 30) and rotation sum rules. With +M/2, paper-sign Gamma matches the analytic AAT in sign 10/10 in both
+      gauges. The transposes had been compensating the -M/2 in the user's script.
 - [x] 2026-12-18: phase-space Hamiltonian as an ordinary perturbation (`P_nuc` alone, both switches removed).
 - [x] 2026-12-18: distributed origin without `magnetic_gauge_origin == 'distributed-origin'` now raises.
 

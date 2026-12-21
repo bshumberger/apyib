@@ -2,6 +2,16 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-18 17:00 -- Gamma sign fixed (branch `consolidate-fd-tensors`)
+
+- `integrals.py`: removed the Theta p and Theta L transposes ("to match Titouan") in `compute_phase_space_coupling`;
+  docstring note now states the sign and the sum rules.
+- test_030: `ps_AAT_ref` and `ps_DO_AAT_ref` negated (recomputation gave exactly the negatives, new + old = 0.0).
+- test_031: translation sum rule no longer xfail; added `test_rotation_sum_rule`. Mutation: Gamma' transposes back
+  caught by both rules and the AAT reference; Gamma'' transposes back caught only by the rotation rule and the AAT.
+- Evidence: Tao 2025 Eqs. 30, 33; Duston 2024 Eqs. 84-90; Stephens 1985 Eqs. 17, 29, 43; Stephens 1987 Eqs. 8, 9, 26.
+  Paper-sign Gamma x (+M/2) matches the analytic RHF AAT in sign 10/10 (common and distributed origin, H2O/STO-3G).
+
 ## 2026-12-18 14:30 -- Nuclear momentum as a Hamiltonian perturbation (branch `consolidate-fd-tensors`)
 
 - `integrals.py`: added `compute_nuclear_masses`, `PhaseSpaceCoupling`, `compute_phase_space_coupling` (the former
