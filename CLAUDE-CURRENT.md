@@ -92,7 +92,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       the CPHF equations), plus a density term (starting guess only).
 - [x] 2026-12-21 20:11 (user decision): `analytic_aats.py` deleted with its import in `__init__.py`; it held only an empty
       class after stage F.
-- [ ] TO-DO (user, 2026-12-21): the length-gauge APT, the only routine left in `analytic_apts.py`
+- [x] (done in stage G, 2026-12-22: `EnergyHessian` with LENGTH_GAUGE_APT) TO-DO (user, 2026-12-21): the length-gauge APT, the only routine left in `analytic_apts.py`
       (`compute_RHF_APTs_LG`), is a second energy derivative (-d2E/dR dF) and should be computed by a general energy
       Hessian code alongside the nuclear Hessian, rather than by its own routine. Not started.
 - [x] 2026-12-21 (user-approved): `E_nuc` gains -m^n . B, m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston 2024,
@@ -111,7 +111,39 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
 - [ ] TO-DO (2026-12-21): user scripts outside the repo that call `compute_RHF_AATs` / `compute_RHF_APTs_VG` or
       `vcd.compute_vcd_from_input(Hessian, APT, I)` need the new calls (`AnalyticTensor`, and `I, J`).
 - [ ] D-F. MP2, CID, CISD onto `AnalyticTensor`.
-- [ ] G. LG APT and the Hessians (measure, then rename or drop).
+- [x] G. LG APT and the Hessians (measure, then rename or drop). Committed 2026-12-22.
+      2026-12-22 measurement (non-canonical, no frozen core, OMP 4 threads, each run its own process; script in the
+      job tmp dir `stageG/measure_hessian.py`). Time, numpy-tracked peak, whole-process peak:
+        H2O/STO-3G        plain   0.70 s,   0.4 MiB,   96 MiB | opt   0.52 s,    0.5 MiB,   96 MiB
+        H2O2/STO-3G       plain   2.57 s,   0.9 MiB,  100 MiB | opt   1.90 s,    3.0 MiB,  100 MiB
+        H2O/6-31G*        plain   4.10 s,   3.2 MiB,  155 MiB | opt   3.16 s,   17.3 MiB,  148 MiB
+        H2O2/6-31G*       plain  46.6 s,   31.8 MiB,  475 MiB | opt  35.3 s,   175 MiB,   384 MiB
+        H2O2/aug-cc-pVDZ  plain 668.5 s,  390 MiB,  4019 MiB | opt 530.5 s,  2180 MiB,  3404 MiB
+      The two agree to 2e-13. `_opt` is faster everywhere and lighter on whole-process memory (plain's extra memory
+      is inside Psi4's MO-basis second-derivative ERI transform); plain is lighter only on numpy-held arrays. `_opt`
+      still crashes with frozen core.
+      2026-12-22 (user): drop the plain Hessian, keep `_opt`; frozen core has no meaning for RHF; analytic routes stay
+      in real arithmetic with sign changes for imaginary perturbations (stage H); triangle for x = y, full tensor
+      otherwise. Committed: `analytic_hessian.EnergyHessian(parameters).compute_hessian(derivative,
+      orbitals)` takes an EnergyDerivative (HESSIAN, LENGTH_GAUGE_APT; any real 'geom'/'F_el' pair, e.g. the
+      polarizability); `analytic_apts.py` removed; callers and tests 014/022/023/033 moved; test_034 added. All recorded
+      results reproduced (non-canonical to 5e-14), frozen core fixed.
+      Canonical orbitals with near-degenerate orbitals: NH3/6-31G* has an occupied pair 1.6e-7 apart, so the
+      canonical U_oo reaches 9e5, and the `_opt` form, quadratic in U, lost 2e-4 (APT) and 4e-3 (Hessian). User
+      (2026-12-22 14:39): option B, keep both orbital choices everywhere (the code validates new theories) and raise; non-canonical
+      is the default. `_solve_cphf` raises when a kept dependent pair is closer than DEGENERACY_THRESHOLD = 1e-5 E_h
+      (rounding ~ machine epsilon / gap^2, ~1e-6 there; NH3 1.6e-7 below, H2O2 lone pairs 1.6e-4 above). This also
+      reaches the canonical AATs and VG APTs: test_022's canonical NH3 LG and VG tests now check the raise.
+- [ ] TO-DO (user, 2026-12-22 15:36): stop, rather than continue, when a convergence criterion is not met. Today every
+      iterative solver runs on after max_iterations: the SCF issues a RuntimeWarning (`hf_wfn.py:151`); CID, CISD and
+      CCSD issue warnings (`ci_wfn.py` 138/273/399/557, `cc_wfn.py:203`); the analytic CID and CISD amplitude responses
+      only print "Not converged." (`analytic_tensors.py` 380, 474). Each should raise at that point. Noticed while
+      reading: the CISD and CCSD failure checks test rms_t2 but not rms_t1 (`ci_wfn.py` 400/558, `cc_wfn.py:204`),
+      although their convergence test uses both.
+- [ ] TO-DO (user, 2026-12-22 15:36): convergence criteria for the correlated methods (CISD, CCSD; likely CID, MP2 amplitudes
+      and Lambda too) separate from the HF ones. Today every solver reuses `e_convergence` and `d_convergence`, which
+      were set for the SCF. Needs new parameter keys (names and defaults to be decided with the user) in
+      `config.validate_parameters`.
 - [ ] H. Phase space: momentum Hessian onto the shared solver; analytic phase-space AAT d2E/dP dB (derive in the
       notes first; check against the finite-difference phase-space AAT in test_030).
 - [ ] Later (needs GIAO integrals): derive the extra tensor terms for field-dependent orbitals. The CPHF side is already

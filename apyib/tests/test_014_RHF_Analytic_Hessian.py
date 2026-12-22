@@ -52,8 +52,8 @@ def test_rhf_analytic_hessian_noncanonical():
     E_list, T_list, C, basis = apyib.energy.energy(parameters)
 
     # Compute finite difference Hessian using apyib.
-    analytic_derivative = apyib.analytic_hessian.analytic_derivative(parameters)
-    hessian = analytic_derivative.compute_RHF_Hessian_opt()
+    hessian = apyib.analytic_hessian.EnergyHessian(parameters).compute_hessian(
+        apyib.perturbations.HESSIAN)
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-10)
 
@@ -105,8 +105,8 @@ def test_rhf_analytic_hessian_canonical():
     E_list, T_list, C, basis = apyib.energy.energy(parameters)
 
     # Compute finite difference Hessian using apyib.
-    analytic_derivative = apyib.analytic_hessian.analytic_derivative(parameters)
-    hessian = analytic_derivative.compute_RHF_Hessian_opt(orbitals='canonical')
+    hessian = apyib.analytic_hessian.EnergyHessian(parameters).compute_hessian(
+        apyib.perturbations.HESSIAN, orbitals='canonical')
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(9,9))) < 1e-10)
 
@@ -430,8 +430,8 @@ def test_rhf_analytic_hessian2():
     E_list, T_list, C, basis = apyib.energy.energy(parameters)
 
     # Compute finite difference Hessian using apyib.
-    analytic_derivative = apyib.analytic_hessian.analytic_derivative(parameters)
-    hessian = analytic_derivative.compute_RHF_Hessian()
+    hessian = apyib.analytic_hessian.EnergyHessian(parameters).compute_hessian(
+        apyib.perturbations.HESSIAN)
 
     assert(np.max(np.abs(hessian-hess_ref.reshape(30,30))) < 1e-10)
 

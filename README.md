@@ -62,12 +62,11 @@ parameters = {
 }
 
 # Analytic Hessian
-hess = apyib.analytic_hessian.analytic_derivative(parameters)
-Hessian = hess.compute_RHF_Hessian(orbitals='non-canonical')
+hess = apyib.analytic_hessian.EnergyHessian(parameters)
+Hessian = hess.compute_hessian(apyib.perturbations.HESSIAN, orbitals='non-canonical')
 
 # Analytic APTs (length gauge)
-apts = apyib.analytic_apts.analytic_derivative(parameters)
-P_LG = apts.compute_RHF_APTs_LG(orbitals='non-canonical')
+P_LG = hess.compute_hessian(apyib.perturbations.LENGTH_GAUGE_APT, orbitals='non-canonical')
 
 # Analytic AATs, electronic and nuclear parts
 aats = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.MAGNETIC_FIELD)

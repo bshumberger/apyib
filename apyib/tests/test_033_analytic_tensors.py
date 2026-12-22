@@ -124,7 +124,7 @@ def test_vcd_gauges_agree(h2o2_tensors):
     # With the VG APT the distributed-origin rotational strengths equal the common-origin ones; passing the
     # distributed-origin AAT without its gauge does not.
     parameters, geom, I, J, I_DO, J_DO, P, N = h2o2_tensors
-    Hessian = apyib.analytic_hessian.analytic_derivative(parameters).compute_RHF_Hessian()
+    Hessian = apyib.analytic_hessian.EnergyHessian(parameters).compute_hessian(apyib.perturbations.HESSIAN)
     spectrum = apyib.vcd.vcd(parameters)
     w, D, R = spectrum.compute_vcd_from_input(Hessian, P + N, I, J)
     w_DO, D_DO, R_DO = spectrum.compute_vcd_from_input(Hessian, P + N, I_DO, J_DO, gauge='distributed-origin')

@@ -71,10 +71,9 @@ parameters = {
 | `fin_diff.py` | `compute_energy_derivative()`, `displace()`, `finite_difference`, `DisplacedWavefunctions` | `compute_energy_derivative(parameters, derivative, steps, components=None, distributed_origin=False, num_processes=1)` computes every first and second energy derivative by central differences, serially or with a spawned pool; `displace(parameters, steps)` is the single place a step is applied and returns a copy. The `finite_difference` class only collects phase-aligned displaced wavefunctions: `compute_displaced_states(key, h)` and `compute_displaced_wavefunctions(perturbation, h_R, h_F)` for AATs and VG APTs |
 | `fin_diff_tensors.py` | `FiniteDifferenceTensor` | Finite-difference AATs and VG APTs (RHF, MP2, CID, CISD, and the `_SO` methods) from one class taking a `FieldPerturbation`; determinant and biorthonormal (LU) routes in spatial and spin orbitals; `compute_tensor(route, normalization)` returns the electronic and nuclear parts separately |
 | `parallel.py` | `compute_parallel_tensor()` | `compute_parallel_tensor(parameters, perturbation, ...)` runs the displaced SCFs and then the element contractions of an AAT or VG APT in spawned pools, returning electronic and nuclear parts. Energy derivatives run in parallel through `compute_energy_derivative(..., num_processes=n)` |
-| `analytic_base.py` | `AnalyticDerivative` | Base class for all analytic derivative objects: runs one RHF SCF on construction, provides `_setup_mo_basis()`, `_build_cphf_kernel(m, response)` (orbital Hessian A' or A'', shared by kind), `_solve_cphf(m, kernel, F_alpha_all, S_alpha_all, orbitals)`, the one CPHF solver every analytic routine uses, and the response builders around it: `_skeleton_derivatives(m, key, atom, origin)` (dH/d alpha for `geom`, `F_el`, `F_mag`, `F_mom`, `P_nuc`, with physical signs), `_fock_derivative` and `_eri_derivative` |
-| `analytic_hessian.py` | `analytic_derivative(AnalyticDerivative)` | Analytic nuclear Hessian for RHF wavefunctions (two implementations: `compute_RHF_Hessian` and `compute_RHF_Hessian_opt`) |
+| `analytic_base.py` | `AnalyticDerivative` | Base class for all analytic derivative objects: runs one RHF SCF on construction, provides `_setup_mo_basis()`, `_build_cphf_kernel(m, response)` (orbital Hessian A' or A'', shared by kind), `_solve_cphf(m, kernel, F_alpha_all, S_alpha_all, orbitals)`, the one CPHF solver every analytic routine uses (it raises when a dependent pair it keeps is closer in energy than `DEGENERACY_THRESHOLD` = 1e-5 E_h, e.g. canonical orbitals of NH3; every routine keeps both orbital choices, non-canonical by default), and the response builders around it: `_skeleton_derivatives(m, key, atom, origin)` (dH/d alpha for `geom`, `F_el`, `F_mag`, `F_mom`, `P_nuc`, with physical signs), `_fock_derivative` and `_eri_derivative` |
+| `analytic_hessian.py` | `EnergyHessian(AnalyticDerivative)` | Analytic counterpart of `compute_energy_derivative`: `EnergyHessian(parameters).compute_hessian(derivative, orbitals)` takes an `EnergyDerivative` (`HESSIAN`, `LENGTH_GAUGE_APT`, or any real pair of `geom` and `F_el`, e.g. the polarizability) and returns sign * d2E of the total energy, nuclear part included. One formula for every pair, symmetric in the two perturbations; upper triangle only when both are the same. Imaginary perturbations (momentum Hessian, phase-space AAT) raise until stage H, where they enter in real arithmetic with sign changes. Independent of frozen core; raises for a nonzero field or nuclear momentum |
 | `analytic_tensors.py` | `AnalyticTensor(AnalyticDerivative)` | Analytic counterpart of `FiniteDifferenceTensor`: `AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals, gauge)` returns the electronic and nuclear parts of the AAT (`MAGNETIC_FIELD`, common or distributed origin) or VG APT (`VECTOR_POTENTIAL`). RHF, MP2, CID, CISD. The overlap is a sum of blocks by excitation level (reference, doubles-doubles and doubles normalization for every correlated method; singles-reference, reference-singles, singles-singles, doubles-singles, singles-doubles and singles normalization for CISD), each block with separate canonical and non-canonical term lists; the methods differ otherwise only in the amplitude response (MP2 direct, CID and CISD iterative). Terms marked `# TPD Contributor - Remove` sum to zero in total and are kept for a later density-based AAT |
-| `analytic_apts.py` | `analytic_derivative(AnalyticDerivative)` | Analytic RHF atomic polar tensors in the length gauge (LG); the VG APTs are in `analytic_tensors`. To be folded into a general energy Hessian code (TO-DO) |
 | `ps_analytic_hessian.py` | `analytic_derivative` | Phase-space momentum Hessian for kinetic-energy-weighted frequencies; builds Gamma itself via `integrals.compute_phase_space_coupling` (agrees with finite difference to ~1e-7 on H2O/STO-3G) |
 | `freq.py` | `frequency` | Computes vibrational frequencies from position and/or momentum Hessians |
 | `vcd.py` | `vcd`, `compute_distributed_origin_term()` | Combines Hessian + APTs + AATs (electronic and nuclear parts) to produce VCD spectral intensities; `compute_vcd_from_input(..., gauge)` refers a distributed-origin AAT to the coordinate origin with (1/4) eps Y P (Stephens 1987, Eqs. 26 and 31). The LGOI routine is common-origin only: the distributed-origin rotational strength has no origin dependence to remove (Eq. 30) |
@@ -88,12 +87,11 @@ parameters = {
 E_list, T_list, C, basis = apyib.energy.energy(parameters)
 
 # 2. Analytic Hessian
-hess = apyib.analytic_hessian.analytic_derivative(parameters)
-Hessian = hess.compute_RHF_Hessian(orbitals='non-canonical')
+hess = apyib.analytic_hessian.EnergyHessian(parameters)
+Hessian = hess.compute_hessian(apyib.perturbations.HESSIAN, orbitals='non-canonical')
 
-# 3. Analytic APTs (length and/or velocity gauge)
-apts = apyib.analytic_apts.analytic_derivative(parameters)
-P_LG = apts.compute_RHF_APTs_LG(orbitals='non-canonical')
+# 3. Analytic length-gauge APTs (-d2E/dR dF, nuclear part included)
+P_LG = hess.compute_hessian(apyib.perturbations.LENGTH_GAUGE_APT, orbitals='non-canonical')
 
 # 4. Analytic AATs, electronic and nuclear parts (gauge='common-origin' or 'distributed-origin')
 aats = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.MAGNETIC_FIELD)
@@ -306,11 +304,13 @@ Finite-difference AAT coverage lives in `test_011_AAT.py` (including the LU rout
 
 The energy-derivative driver is covered by `test_030_fin_diff_energy_derivatives.py`: stencil tests against a known quadratic energy (exact derivatives, including the distributed-origin rows), the displaced-state energies keeping their type (float64 for a real calculation, complex128 in a magnetic field with an imaginary part at rounding), `displace`, `EnergyDerivative` and the driver's errors, plus the nuclear gradient (driver and displaced states) against Psi4, the magnetic-field gradient (zero by time reversal), the momentum Hessian against the analytic one, and recorded regression values for the phase-space AATs (no independent route exists for those).
 
+The analytic energy second derivatives are covered by `test_034_energy_hessian.py` (frozen core and the orbital choice leaving the Hessian and LG APT unchanged, the nuclear second derivative by hand, the reversed pair giving the transpose, the polarizability against finite difference extrapolated to zero step, the raises), with the recorded Hessians in `test_014` and the Gaussian LG APTs in `test_022` (whose canonical NH3 tests check the degeneracy raise).
+
 The CPHF solver is covered by `test_032_cphf.py`: its output against the master equation of
 `general_hessian_theory.tex` (eq:cphf_general) written in complex arithmetic, for a real basis-dependent (nuclear) and an
 imaginary (magnetic) perturbation, canonical and non-canonical, frozen core on and off; orthonormality; the dependent
 pairs keeping the Fock matrix diagonal; the `ORBITAL_RESPONSE` table; the orbital Hessian shared by kind; the raises
-(basis dependence mismatched, GIAO, complex reference); and the parallel fill. The builders are covered there too:
+(basis dependence mismatched, GIAO, complex reference, a degenerate dependent pair: NH3 canonical raises, non-canonical solves); and the parallel fill. The builders are covered there too:
 each field's skeleton derivative against the central difference of `H.V` from hamiltonian.py (electric, magnetic at
 the common and a displaced origin, vector potential, nuclear momentum); the nuclear skeleton against Psi4's integral
 derivatives; `_fock_derivative` against the complex formula (and its occupied-virtual block vanishing);

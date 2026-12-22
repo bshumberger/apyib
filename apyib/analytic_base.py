@@ -11,6 +11,13 @@ from apyib.utils import get_slices
 from apyib.integrals import compute_phase_space_coupling
 from apyib.perturbations import LEVI_CIVITA, ORBITAL_RESPONSE
 
+# Smallest orbital-energy gap (E_h) allowed between a pair whose response is solved from the gap (the dependent pairs:
+# every occupied-occupied and virtual-virtual pair for canonical orbitals). Those U grow as 1/gap and the analytic
+# second derivatives are quadratic in U, so rounding grows as machine epsilon / gap^2: about 1e-6 at this gap, the
+# accuracy at which the analytic routes are checked against finite difference. Pairs degenerate by symmetry (NH3,
+# 1.6e-7) fall below it; the genuine near-degeneracies in the test molecules (H2O2 lone pairs, 1.6e-4) do not.
+DEGENERACY_THRESHOLD = 1e-5
+
 
 def _fill_orbital_response(U_vo, A, F, D_oo, D_vv, no, nv, o, v, f_, o_, v_, imaginary, F_alpha, S_alpha,
                            solve_dependent_pairs, orbitals):
@@ -255,6 +262,8 @@ class AnalyticDerivative:
         U_vo_all = (G @ B.reshape(npert, nv * no).T).reshape(nv, no, npert)
 
         solve_dependent_pairs = self.parameters.get('freeze_core', False) is True or orbitals == 'canonical'
+        if solve_dependent_pairs:
+            self._check_dependent_pair_gaps(m, orbitals)
         D_oo = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1, 1)) + np.eye(no)
         D_vv = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1, 1)) + np.eye(nv)
         jobs = [(U_vo_all[:, :, k], A, F, D_oo, D_vv, no, nv, o, v, m.f_, m.o_, m.v_, response.imaginary,
@@ -264,6 +273,37 @@ class AnalyticDerivative:
             with mp.get_context('spawn').Pool(processes=num_processes) as pool:
                 return pool.starmap(_fill_orbital_response, jobs)
         return [_fill_orbital_response(*job) for job in jobs]
+
+    def _check_dependent_pair_gaps(self, m, orbitals):
+        """Raise if a dependent pair kept in the orbital response is (nearly) degenerate.
+
+        Parameters
+        ----------
+        m : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        orbitals : {'non-canonical', 'canonical'}
+            Canonical orbitals keep every occupied-occupied and virtual-virtual pair; non-canonical orbitals keep only
+            the pairs between the frozen-core and active occupied blocks.
+
+        Raises
+        ------
+        ValueError
+            If a kept pair is closer in energy than DEGENERACY_THRESHOLD: its response is undefined for an exact
+            degeneracy and, near one, too large for the rounding in the second derivatives to cancel.
+        """
+        block = np.zeros(m.nbf, dtype=int)
+        for label, orbital_block in enumerate((m.f_, m.o_, m.v_)):
+            block[orbital_block] = label
+        for space, name in ((m.o, 'occupied'), (m.v, 'virtual')):
+            eps, labels = self.wfn.eps[space], block[space]
+            kept = ~np.eye(len(eps), dtype=bool)
+            if orbitals == 'non-canonical':
+                kept &= labels.reshape(-1, 1) != labels.reshape(1, -1)
+            gaps = np.abs(eps.reshape(-1, 1) - eps.reshape(1, -1))
+            if np.any(gaps[kept] < DEGENERACY_THRESHOLD):
+                raise ValueError(f"Two {name} orbitals are {np.min(gaps[kept]):.1e} E_h apart, below the "
+                                 f"degeneracy threshold {DEGENERACY_THRESHOLD:.0e}: their {orbitals} response is not "
+                                 "defined. Use orbitals='non-canonical'.")
 
     def _skeleton_derivatives(self, m, key, atom=None, origin=None):
         """Derivatives of the Hamiltonian with the MO coefficients held fixed, for the three directions of a perturbation.

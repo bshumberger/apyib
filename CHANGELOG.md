@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `analytic_hessian.EnergyHessian(parameters).compute_hessian(derivative, orbitals)`: analytic RHF second
+  derivatives for any real pair of nuclear displacements and electric fields, taking the same
+  `EnergyDerivative` as `fin_diff.compute_energy_derivative` (`HESSIAN`, `LENGTH_GAUGE_APT`, or e.g.
+  the polarizability). Covered by `test_034_energy_hessian.py`.
+- The CPHF solver raises when a dependent pair it solves (every occupied-occupied and
+  virtual-virtual pair for canonical orbitals) is closer in energy than 1e-5 E_h, where the
+  canonical response is undefined or too large for the second derivatives to stay accurate.
 - `analytic_tensors.AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals, gauge)`:
   analytic RHF, MP2, CID, and CISD AAT (common or distributed origin) and VG APT, returning
   electronic and nuclear parts, like `FiniteDifferenceTensor`. Covered by
@@ -110,6 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collects displaced wavefunctions. Results are bit-for-bit unchanged.
 
 ### Removed
+- `analytic_hessian.analytic_derivative.compute_RHF_Hessian`, `compute_RHF_Hessian_opt`, and the
+  `analytic_apts` module (`compute_RHF_APTs_LG`), replaced by `EnergyHessian`, which uses the faster
+  of the two Hessian formulas (about 25% faster, less memory) for every pair.
 - `analytic_aats.compute_RHF_AATs`, `compute_RHF_DO_AATs`, and
   `analytic_apts.compute_RHF_APTs_VG`, replaced by `AnalyticTensor`.
 - `analytic_aats.compute_MP2_AATs`, `compute_CID_AATs`, `compute_CISD_AATs`, and
@@ -137,6 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The minimum is now Python 3.11; CI tests 3.11 and 3.12.
 
 ### Fixed
+- The optimized RHF Hessian crashed with frozen core: it took the frozen-core two-electron
+  integrals. Frozen core has no meaning for RHF, and the result no longer depends on it.
 - `FiniteDifferenceTensor.compute_nuclear_term` measured nuclear positions from
   the coordinate origin even when `gauge_origin` moved the magnetic origin, so the
   electronic and nuclear parts referred to different origins. Both now use

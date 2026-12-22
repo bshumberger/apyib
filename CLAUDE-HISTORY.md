@@ -2,6 +2,21 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-22 14:41 -- Stage G: EnergyHessian (branch `analytic-cphf`)
+
+- `analytic_hessian.py` rewritten: `EnergyHessian(AnalyticDerivative).compute_hessian(derivative, orbitals)` takes an
+  `EnergyDerivative` (two real keys from 'geom', 'F_el', and the sign), one formula (from the former
+  `compute_RHF_Hessian_opt`) for every pair, triangle for x = y, full tensor otherwise; `_first_order_response`,
+  `_skeleton_second_derivatives` (occupied block only), `_nuclear_second_derivative` (repulsion, -Z delta, 0). The
+  coupling integrals are contracted with each response once. Raises for imaginary keys (stage H) and nonzero fields.
+- Removed `compute_RHF_Hessian`, `compute_RHF_Hessian_opt` (frozen-core crash fixed by using the full MO integrals),
+  and `analytic_apts.py`; `__init__`, README, CLAUDE.md, getting_started moved over.
+- `analytic_base`: `DEGENERACY_THRESHOLD = 1e-5` and `_check_dependent_pair_gaps`, called by `_solve_cphf` whenever
+  dependent pairs are solved (user chose raising over dropping the canonical route).
+- Tests: 014/022/023/033 moved; test_022 canonical NH3 LG and VG tests now check the raise; test_032 adds the
+  degenerate-pair raise; new test_034. All recorded Hessians and LG APTs reproduced (non-canonical 5e-14, canonical
+  H2O2 1e-9). Mutations 22/23 caught; the survivor skips work only (atom-level triangle).
+
 ## 2026-12-21 19:29 -- Stage F: CISD in AnalyticTensor (branch `analytic-cphf`)
 
 - `analytic_tensors.py`: `METHODS` adds 'CISD'; `CorrelatedReference` gains `t1`, `D_ia`; `_cisd_amplitude_response`,

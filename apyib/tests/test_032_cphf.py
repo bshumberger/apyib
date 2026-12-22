@@ -169,6 +169,36 @@ def test_canonical_dependent_pairs(reference):
         assert np.allclose(U_n[m.o_, m.o_], -0.5 * S[m.o_, m.o_], atol=1e-12)
 
 
+@pytest.mark.parametrize('freeze_core', [False, True])
+def test_degenerate_dependent_pairs_raise(freeze_core):
+    # NH3 has two occupied orbitals 1.6e-7 E_h apart (degenerate by symmetry, split by the rounded geometry) and two
+    # virtual orbitals 2.3e-6 apart. Canonical orbitals keep both pairs and raise on the occupied one, checked first.
+    # Non-canonical orbitals keep only the frozen-core/active pairs (about 15 E_h apart) and solve.
+    NH3 = """
+    N  0.0000   0.0000   0.1278
+    H -0.8855   1.5337  -0.5920
+    H -0.8855  -1.5337  -0.5920
+    H  1.7710   0.0000  -0.5920
+    no_com
+    no_reorient
+    symmetry c1
+    units bohr
+    """
+    parameters = dict(_parameters(freeze_core), geom=NH3, basis='6-31G*')
+    analytic = apyib.analytic_base.AnalyticDerivative(parameters)
+    m = analytic._setup_mo_basis()
+    kernel = analytic._build_cphf_kernel(m, ORBITAL_RESPONSE['F_el'])
+    dH_dE = analytic._skeleton_derivatives(m, 'F_el').F
+    with pytest.raises(ValueError, match="Two occupied orbitals are 1.6e-07 E_h apart"):
+        analytic._solve_cphf(m, kernel, dH_dE, orbitals='canonical')
+    U = analytic._solve_cphf(m, kernel, dH_dE, orbitals='non-canonical')
+    # The field has no overlap derivative, so non-canonical orbitals set the degenerate blocks to exactly zero.
+    assert len(U) == 3
+    for U_beta in U:
+        assert np.array_equal(U_beta[m.o_, m.o_], np.zeros((m.o_.stop - m.o_.start,) * 2))
+        assert np.array_equal(U_beta[m.v_, m.v_], np.zeros((m.nv, m.nv)))
+
+
 def test_orbital_hessian_shared_by_kind(reference):
     # A' and A'' depend only on whether the perturbation is real or imaginary.
     derivative, m = reference
