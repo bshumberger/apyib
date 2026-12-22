@@ -7,21 +7,21 @@ from apyib.perturbations import MAGNETIC_FIELD, VECTOR_POTENTIAL
 from apyib.vcd import compute_distributed_origin_term
 from ..data.molecules import *
 
-# The analytic RHF and MP2 AAT and VG APT (analytic_tensors.AnalyticTensor) against the finite-difference tensors, which share
-# no algebra with them, and against the origin shift that ties the two gauges together. Moving the magnetic origin by
-# Y changes the operator (1/2)(L + eps R_O nabla) by (1/2) eps Y nabla, and the vector-potential operator is -nabla, so
-# the magnetic response changes by exactly -(1/2) eps Y times the vector-potential response, in any basis. Carried
-# through the contraction (overlap prefactors 1 and 2):
+# The analytic RHF, MP2, and CID AAT and VG APT (analytic_tensors.AnalyticTensor) against the finite-difference
+# tensors, which share no algebra with them, and against the origin shift that ties the two gauges together. Moving the
+# magnetic origin by Y changes the operator (1/2)(L + eps R_O nabla) by (1/2) eps Y nabla, and the vector-potential
+# operator is -nabla, so the magnetic response changes by exactly -(1/2) eps Y times the vector-potential response, in
+# any basis. Carried through the contraction (overlap prefactors 1 and 2):
 #
 #   I^common[lambda alpha, beta] = I^DO[lambda alpha, beta] + (1/4) sum eps[beta, gamma, delta] Y[lambda, gamma]
 #                                                                       P^VG,el[lambda alpha, delta],
 #
 # and the nuclear parts satisfy the same relation with P^VG,nuc = Z delta. This is Stephens, J. Phys. Chem. 91, 1712
-# (1987), Eq. 26, holding exactly here because the VG APT is the response to the operator the shift adds. For MP2 it
-# holds term by term as well: every field-dependent quantity (U_F, df/dF, d<ab|ij>/dF, dt2/dF) is linear in the field
-# operator.
+# (1987), Eq. 26, holding exactly here because the VG APT is the response to the operator the shift adds. For MP2
+# and CID it holds term by term as well: every field-dependent quantity (U_F, df/dF, d<ab|ij>/dF, dt2/dF) is linear in
+# the field operator.
 
-METHODS = ['RHF', 'MP2']
+METHODS = ['RHF', 'MP2', 'CID']
 
 
 def _parameters(molecule, freeze_core=False, method='RHF'):
@@ -50,7 +50,8 @@ def h2o2_tensors(request):
     return parameters, geom, I, J, I_DO, J_DO, P, N
 
 
-@pytest.mark.parametrize('method, normalization', [('RHF', 'full'), ('MP2', 'full'), ('MP2', 'intermediate')])
+@pytest.mark.parametrize('method, normalization', [('RHF', 'full'), ('MP2', 'full'), ('MP2', 'intermediate'),
+                                                   ('CID', 'full'), ('CID', 'intermediate')])
 @pytest.mark.parametrize('freeze_core', [False, True], ids=['all-electron', 'frozen-core'])
 @pytest.mark.parametrize('orbitals', ['non-canonical', 'canonical'])
 @pytest.mark.parametrize('perturbation', [MAGNETIC_FIELD, VECTOR_POTENTIAL], ids=['AAT', 'VG-APT'])
@@ -88,6 +89,18 @@ def test_distributed_origin_matches_finite_difference(method):
         assert not expected[rows].any()
         assert np.max(np.abs(fd_nuclear - expected)) < 1e-12
     assert not nuclear.any()
+
+
+def test_cid_response_converges_without_diis():
+    # DIIS extrapolates to where the residual vanishes whatever update it is given, so adding residual / D_ijab with the
+    # wrong sign still reaches the right answer with DIIS on. Without DIIS only the correct update converges to the same
+    # tensor.
+    psi4.core.be_quiet()
+    parameters = _parameters('H2O', method='CID')
+    with_diis, _ = AnalyticTensor(parameters, MAGNETIC_FIELD).compute_tensor()
+    without_diis, _ = AnalyticTensor(dict(parameters, DIIS=False), MAGNETIC_FIELD).compute_tensor()
+    assert np.max(np.abs(with_diis)) > 0.1
+    assert np.max(np.abs(with_diis - without_diis)) < 1e-8
 
 
 def test_origin_shift_is_exact(h2o2_tensors):
@@ -129,8 +142,8 @@ def test_errors(h2o2_tensors):
         vector_potential.compute_tensor(gauge='common')
     with pytest.raises(ValueError, match="Unknown normalization 'none'"):
         vector_potential.compute_tensor(normalization='none')
-    with pytest.raises(NotImplementedError, match="for CID use analytic_aats"):
-        AnalyticTensor(dict(parameters, method='CID'), MAGNETIC_FIELD).compute_tensor()
+    with pytest.raises(NotImplementedError, match="for CISD use analytic_aats"):
+        AnalyticTensor(dict(parameters, method='CISD'), MAGNETIC_FIELD).compute_tensor()
     zero = np.zeros((12, 3))
     with pytest.raises(ValueError, match="Unknown gauge 'DO'"):
         apyib.vcd.vcd(parameters).compute_vcd_from_input(np.eye(12), zero, zero, zero, gauge='DO')

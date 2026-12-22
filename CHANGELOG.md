@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `analytic_tensors.AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals, gauge)`:
-  analytic RHF and MP2 AAT (common or distributed origin) and VG APT, returning
+  analytic RHF, MP2, and CID AAT (common or distributed origin) and VG APT, returning
   electronic and nuclear parts, like `FiniteDifferenceTensor`. Covered by
   `test_033_analytic_tensors.py`.
 - `vcd.compute_distributed_origin_term(geom, APT)`: (1/4) eps Y P, referring a
@@ -112,8 +112,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - `analytic_aats.compute_RHF_AATs`, `compute_RHF_DO_AATs`, and
   `analytic_apts.compute_RHF_APTs_VG`, replaced by `AnalyticTensor`.
-- `analytic_aats.compute_MP2_AATs` and `analytic_apts.compute_MP2_APTs_VG`,
-  replaced by `AnalyticTensor`, which also gives the MP2 AAT in the distributed
+- `analytic_aats.compute_MP2_AATs`, `compute_CID_AATs`, and
+  `analytic_apts.compute_MP2_APTs_VG`, `compute_CID_APTs_VG`, replaced by
+  `AnalyticTensor`, which also gives the MP2 and CID AATs in the distributed
   origin.
 - `parallel._hessian_worker` and `parallel._apt_worker` (replaced by the general driver).
 - `parameters['hamiltonian']` and `parameters['ps_formulation']`, and the atomic-orbital phase-space formulation (`ps_ao_locality_factor(w)`),

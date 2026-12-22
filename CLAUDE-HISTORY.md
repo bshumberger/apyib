@@ -2,6 +2,16 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 18:44 -- Stage E: CID in AnalyticTensor, block layout (branch `analytic-cphf`)
+
+- `analytic_tensors.py`: `METHODS` adds 'CID'; new `CorrelatedReference` dataclass; `_correlated_reference`,
+  `_amplitude_response` (MP2 direct, CID via `_cid_amplitude_response`), `_doubles_hamiltonian_product`,
+  `_cid_densities`; overlap blocks `_doubles_doubles_overlap` and `_doubles_normalization_overlap` replace
+  `_mp2_overlap`; `_mp2_normalization_derivative` renamed `_normalization_derivative`.
+- Removed `analytic_aats.compute_CID_AATs`, `analytic_apts.compute_CID_APTs_VG`.
+- Tests 020/025 call `AnalyticTensor`; test_033 parametrized over RHF, MP2, CID; its raise now uses CISD;
+  `test_cid_response_converges_without_diis` added (an update with the wrong sign survives with DIIS on).
+
 ## 2026-12-21 17:48 -- Stage D: MP2 in AnalyticTensor (branch `analytic-cphf`)
 
 - `analytic_tensors.py`: `METHODS = ('RHF', 'MP2')`; `compute_tensor` loops over atoms, building the field response

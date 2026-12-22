@@ -67,7 +67,19 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       to 4e-14 over 32 cases (H2O, H2O2 / STO-3G x canonical/non-canonical x frozen core x normalization). test_033
       extended (MP2 vs finite difference incl. intermediate normalization, MP2 distributed origin, exact origin shift
       for MP2). Mutations 14/14. print_level diagnostics of the old routines dropped.
-- [ ] Next: stage E (CID) and F (CISD) into `AnalyticTensor`.
+- [x] Stage E (2026-12-21 18:44, committed): CID in `AnalyticTensor` on a block layout shared with MP2 (user decision:
+      stages E and F separate; F adds the singles blocks to the same layout). `CorrelatedReference` holds the
+      unperturbed wavefunction; `_amplitude_response` dispatches MP2 (direct) or CID (`_cid_amplitude_response`,
+      iterative with DIIS, its three repeated coupling lists now one `_doubles_hamiltonian_product`); overlap
+      blocks `_reference_overlap`, `_doubles_doubles_overlap`, `_doubles_normalization_overlap`. MP2's nuclear
+      driver now uses the d<ab|ij> block like the field (equal for a real perturbation). Distributed origin for CID.
+      Print-only code dropped (user-approved): print_level, the HF energy derivative, nuclear-repulsion gradient,
+      total energy derivative. Matches the removed routines: CID to 6e-13, MP2 to 2e-13 (32 cases each).
+      Mutations 14/14 meaningful; the flipped update (dt2 - residual / D_ijab) survived DIIS until `test_cid_response_converges_without_diis`
+      was added. Dropping a density term survives by design (densities set only the starting guess).
+- [ ] Stage F (CISD): the `# TPD Contributor - Remove` comments mark terms that contribute to the two-particle
+      density and sum to zero in total (user, 2026-12-21; see the density-based CISD paper in the manuscripts
+      folder). Read the paper before deciding what to do with those terms.
 - [x] 2026-12-21 (user-approved): `E_nuc` gains -m^n . B, m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston 2024,
       Eq. 49), when both `P_nuc` and `F_mag` are set. The finite-difference PHASE_SPACE_AAT now includes Duston's nuclear
       part Z/(2M) eps R (Eq. 58); times +M/2 that is Stephens's J. Distributed origin: zero. Tests in 031 (by hand) and
