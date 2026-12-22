@@ -2,6 +2,20 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-21 19:29 -- Stage F: CISD in AnalyticTensor (branch `analytic-cphf`)
+
+- `analytic_tensors.py`: `METHODS` adds 'CISD'; `CorrelatedReference` gains `t1`, `D_ia`; `_cisd_amplitude_response`,
+  `_singles_hamiltonian_product`, `_singles_doubles_coupling`; `_cid_densities` generalized to `_ci_densities`;
+  `_normalization_derivative(t1, dt1_dR, t2, dt2_dR)`; singles blocks `_singles_reference_overlap`,
+  `_reference_singles_overlap`, `_singles_singles_overlap`, `_doubles_singles_overlap`, `_singles_doubles_overlap`,
+  `_singles_normalization_overlap` (generated term for term from the old routine, TPD comments kept); the
+  unsupported-method error no longer points at the old modules.
+- Removed `analytic_aats.compute_CISD_AATs`, `analytic_apts.compute_CISD_APTs_VG` and unused imports in
+  `analytic_apts.py`. `analytic_aats.py` deleted (user decision) with its import in `__init__.py`.
+- Tests 021/026 call `AnalyticTensor`; test_033 parametrized over CISD too; the no-DIIS test covers CID and CISD.
+- `docs/getting_started.rst` example uses `AnalyticTensor` and passes `I, J` to vcd (stale since stage C);
+  `docs/developer_notes.md` notes that its CISD cross-check was written for the removed routine.
+
 ## 2026-12-21 18:44 -- Stage E: CID in AnalyticTensor, block layout (branch `analytic-cphf`)
 
 - `analytic_tensors.py`: `METHODS` adds 'CID'; new `CorrelatedReference` dataclass; `_correlated_reference`,
@@ -10,7 +24,7 @@ Code changes made with Claude. Newest first; dates absolute.
   `_mp2_overlap`; `_mp2_normalization_derivative` renamed `_normalization_derivative`.
 - Removed `analytic_aats.compute_CID_AATs`, `analytic_apts.compute_CID_APTs_VG`.
 - Tests 020/025 call `AnalyticTensor`; test_033 parametrized over RHF, MP2, CID; its raise now uses CISD;
-  `test_cid_response_converges_without_diis` added (an update with the wrong sign survives with DIIS on).
+  `test_ci_response_converges_without_diis` (then `test_cid_...`) added (an update with the wrong sign survives with DIIS on).
 
 ## 2026-12-21 17:48 -- Stage D: MP2 in AnalyticTensor (branch `analytic-cphf`)
 

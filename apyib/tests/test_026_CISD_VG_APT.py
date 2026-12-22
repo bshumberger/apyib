@@ -42,8 +42,9 @@ def test_cisd_analytic_vg_apt_h2o2_STO_3G_canonical():
      [ 0.1296855361,  7.3360671113,  0.5452496888],
      [-0.2262608294,  0.5297879222,  7.8285616144]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='full', orbitals='canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='full', orbitals='canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -75,8 +76,9 @@ def test_cisd_analytic_vg_apt_h2o2_STO_3G_non_canonical():
      [ 0.1296855361,  7.3360671113,  0.5452496888],
      [-0.2262608294,  0.5297879222,  7.8285616144]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='full', orbitals='non-canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='full', orbitals='non-canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -108,8 +110,9 @@ def test_cisd_analytic_vg_apt_h2o2_STO_3G_canonical_fc():
      [ 0.1296657694,  7.3361450221,  0.5452487772],
      [-0.2262202391,  0.5297704016,  7.8286092018]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='full', orbitals='canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='full', orbitals='canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -141,8 +144,9 @@ def test_cisd_analytic_vg_apt_h2o2_STO_3G_non_canonical_fc():
      [ 0.1296657694,  7.3361450221,  0.5452487772],
      [-0.2262202391,  0.5297704016,  7.8286092018]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='full', orbitals='non-canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='full', orbitals='non-canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -181,8 +185,9 @@ def test_cisd_analytic_vg_apt_h2o_631Gs_canonical():
      [ 0.0, 0.3996557275, 0.2988531674],
      [ 0.0, 0.2866885724, 0.3865933280]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='full', orbitals='canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='full', orbitals='canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -221,8 +226,9 @@ def test_cisd_analytic_vg_apt_h2o_631Gs_non_canonical():
      [ 0.0, 0.3996557275, 0.2988531674],
      [ 0.0, 0.2866885724, 0.3865933280]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='full', orbitals='non-canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='full', orbitals='non-canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -261,8 +267,9 @@ def test_cisd_analytic_vg_apt_h2o_631Gs_canonical_fc():
      [ 0.0, 0.3994146407, 0.2990953421],
      [ 0.0, 0.2868249352, 0.3863884319]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='full', orbitals='canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='full', orbitals='canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -301,8 +308,9 @@ def test_cisd_analytic_vg_apt_h2o_631Gs_non_canonical_fc():
      [ 0.0, 0.3994146407, 0.2990953421],
      [ 0.0, 0.2868249352, 0.3863884319]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='full', orbitals='non-canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='full', orbitals='non-canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -335,8 +343,9 @@ def test_cisd_analytic_vg_apt_h2o_STO_3G_intermediate():
      [ 0.4410675012,  0.5023337150, -0.0000000000],
      [-0.0000000000,  0.0000000000,  0.7866223863]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='intermediate', orbitals='non-canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='intermediate', orbitals='non-canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)
 
@@ -369,7 +378,8 @@ def test_cisd_analytic_vg_apt_h2o_STO_3G_intermediate_fc():
      [ 0.4410735414,  0.5023669826, -0.0000000000],
      [-0.0000000000,  0.0000000000,  0.7865945966]])
 
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    vg_apt = analytic_derivative.compute_CISD_APTs_VG(normalization='intermediate', orbitals='non-canonical')
+    electronic, nuclear = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL).compute_tensor(
+        normalization='intermediate', orbitals='non-canonical')
+    vg_apt = electronic + nuclear
 
     assert(np.max(np.abs(vg_apt - vg_apt_ref)) < 1e-6)

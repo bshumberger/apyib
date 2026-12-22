@@ -75,11 +75,26 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       driver now uses the d<ab|ij> block like the field (equal for a real perturbation). Distributed origin for CID.
       Print-only code dropped (user-approved): print_level, the HF energy derivative, nuclear-repulsion gradient,
       total energy derivative. Matches the removed routines: CID to 6e-13, MP2 to 2e-13 (32 cases each).
-      Mutations 14/14 meaningful; the flipped update (dt2 - residual / D_ijab) survived DIIS until `test_cid_response_converges_without_diis`
+      Mutations 14/14 meaningful; the flipped update (dt2 - residual / D_ijab) survived DIIS until `test_ci_response_converges_without_diis`
       was added. Dropping a density term survives by design (densities set only the starting guess).
-- [ ] Stage F (CISD): the `# TPD Contributor - Remove` comments mark terms that contribute to the two-particle
-      density and sum to zero in total (user, 2026-12-21; see the density-based CISD paper in the manuscripts
-      folder). Read the paper before deciding what to do with those terms.
+- [x] Stage F (2026-12-21 19:29, committed): CISD in `AnalyticTensor`, original CISD overlap style kept (user: no move to
+      a density-based AAT; keep the `# TPD Contributor - Remove` comments, those terms sum to zero in total and a
+      density-based AAT will come later). Singles blocks generated term for term from the old routine: singles-
+      reference, reference-singles, singles-singles, doubles-singles, singles-doubles, singles normalization.
+      `_cisd_amplitude_response` shares `_doubles_hamiltonian_product` with CID and adds
+      `_singles_hamiltonian_product` and `_singles_doubles_coupling`; `_ci_densities` (starting guess only) serves CID
+      and CISD; `_normalization_derivative` takes the singles. Distributed origin for CISD. Matches the removed
+      routines to 3e-13 (32 cases); MP2 and CID records unchanged. `compute_CISD_AATs`, `compute_CISD_APTs_VG`
+      removed; tests 021/026 moved; test_033 covers CISD. Mutations: 16 of 16 that can change the result caught
+      (including one TPD-marked term on its own, so those terms are individually nonzero). Missed, and unable to
+      change it: the singles driver df_ai, the f_ov c2 coupling, and 2 t1 df_ov in the projected energy derivative,
+      all multiplied by occupied-virtual Fock blocks that vanish (F_ov to 1e-13 by SCF convergence, df_ov exactly by
+      the CPHF equations), plus a density term (starting guess only).
+- [x] 2026-12-21 20:11 (user decision): `analytic_aats.py` deleted with its import in `__init__.py`; it held only an empty
+      class after stage F.
+- [ ] TO-DO (user, 2026-12-21): the length-gauge APT, the only routine left in `analytic_apts.py`
+      (`compute_RHF_APTs_LG`), is a second energy derivative (-d2E/dR dF) and should be computed by a general energy
+      Hessian code alongside the nuclear Hessian, rather than by its own routine. Not started.
 - [x] 2026-12-21 (user-approved): `E_nuc` gains -m^n . B, m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston 2024,
       Eq. 49), when both `P_nuc` and `F_mag` are set. The finite-difference PHASE_SPACE_AAT now includes Duston's nuclear
       part Z/(2M) eps R (Eq. 58); times +M/2 that is Stephens's J. Distributed origin: zero. Tests in 031 (by hand) and

@@ -10,7 +10,7 @@ from apyib.ci_wfn import ci_wfn
 from apyib.utils import solve_general_DIIS
 
 GAUGES = ('common-origin', 'distributed-origin')
-METHODS = ('RHF', 'MP2', 'CID')
+METHODS = ('RHF', 'MP2', 'CID', 'CISD')
 
 
 @dataclass
@@ -20,22 +20,28 @@ class CorrelatedReference:
     Attributes
     ----------
     method : str
-        'MP2' or 'CID'.
+        'MP2', 'CID', or 'CISD'.
     t2 : ndarray
         Doubles amplitudes, intermediate normalization.
     D_ijab : ndarray
-        Orbital-energy denominators.
+        Orbital-energy denominators of the doubles.
     N : float
         Normalization of the wavefunction in the requested convention (1 for 'intermediate').
-    energy : float
-        Correlation energy (CID only; enters the CID amplitude equations).
-    D_pq, D_pqrs : ndarray
-        One- and two-particle densities (CID only; they give the starting guess of each amplitude response).
+    t1 : ndarray or None
+        Singles amplitudes (CISD only).
+    D_ia : ndarray or None
+        Orbital-energy denominators of the singles (CISD only).
+    energy : float or None
+        Correlation energy (CID and CISD; enters their amplitude equations).
+    D_pq, D_pqrs : ndarray or None
+        One- and two-particle densities (CID and CISD; they give the starting guess of each amplitude response).
     """
     method: str
     t2: np.ndarray
     D_ijab: np.ndarray
     N: float
+    t1: np.ndarray = None
+    D_ia: np.ndarray = None
     energy: float = None
     D_pq: np.ndarray = None
     D_pqrs: np.ndarray = None
@@ -55,13 +61,17 @@ class AnalyticTensor(AnalyticDerivative):
     The analytic counterpart of fin_diff_tensors.FiniteDifferenceTensor. The electronic part of element
     (lambda alpha, beta) is overlap_prefactor times the imaginary part of < dPsi/dR_lambda alpha | dPsi/dF_beta >
     (lgoi_hf_vcd/theory.tex, lines 51 and 117), here evaluated from the CPHF responses instead of displaced
-    wavefunctions. RHF, MP2, and CID are available; CISD remains in analytic_aats and analytic_apts.
+    wavefunctions. RHF, MP2, CID, and CISD are available.
 
-    The overlap is a sum of blocks, one per pair of excitation levels: the reference determinant, doubles-doubles,
-    and the normalization terms. MP2 and CID share every block and differ only in how the doubles amplitudes respond
-    to a perturbation: MP2 directly, CID by solving the derivative CID equations. Each block keeps separate canonical
-    and non-canonical term lists: for a field, the non-canonical solver sets the occupied-occupied and
-    virtual-virtual blocks of U_F to zero, and the non-canonical lists omit the terms that would multiply them.
+    The overlap is a sum of blocks, one per pair of excitation levels, the first label for the bra (nuclear
+    derivative) and the second for the ket (field derivative): reference-reference, doubles-doubles, and the doubles
+    normalization terms for every correlated method; singles-reference, reference-singles, singles-singles,
+    doubles-singles, singles-doubles, and the singles normalization terms for CISD. MP2, CID, and CISD differ
+    otherwise only in how the amplitudes respond to a perturbation: MP2 directly, CID and CISD by solving their
+    derivative amplitude equations. Each block keeps separate canonical and non-canonical term lists: for a field,
+    the non-canonical solver sets the occupied-occupied and virtual-virtual blocks of U_F to zero, and the
+    non-canonical lists omit the terms that would multiply them. Terms marked "TPD Contributor - Remove" contribute to
+    the two-particle density and sum to zero in total; they are kept for a later density-based formulation.
     """
     def __init__(self, parameters, perturbation):
         """Run the reference SCF and store the field.
@@ -106,8 +116,7 @@ class AnalyticTensor(AnalyticDerivative):
         """
         method = self.parameters['method']
         if method not in METHODS:
-            raise NotImplementedError(f"AnalyticTensor supports {METHODS}; for {method} use analytic_aats or "
-                                      f"analytic_apts.")
+            raise NotImplementedError(f"AnalyticTensor supports {METHODS}; {method} has no analytic AAT or VG APT.")
         if normalization not in ('full', 'intermediate'):
             raise ValueError(f"Unknown normalization '{normalization}'; choose 'full' or 'intermediate'.")
         if gauge not in GAUGES:
@@ -133,7 +142,7 @@ class AnalyticTensor(AnalyticDerivative):
         for atom in m.atoms:
             if gauge == 'distributed-origin':
                 field_response = self._field_response(m, kernel_F, orbitals, correlated, origin=geom[atom])
-            U_F, dT2_dF = field_response
+            U_F, dT1_dF, dT2_dF = field_response
             skeleton_R = self._skeleton_derivatives(m, 'geom', atom=atom)
             U_R_atom = self._solve_cphf(m, kernel_R, skeleton_R.F, skeleton_R.S, orbitals)
             for alpha in range(3):
@@ -142,17 +151,28 @@ class AnalyticTensor(AnalyticDerivative):
                 if correlated is not None:
                     df_dR = self._fock_derivative(m, kernel_R, U_R, skeleton_R.F[alpha], skeleton_R.S[alpha])
                     dERI_dR = self._eri_derivative(m, kernel_R, U_R, skeleton_R.ERI[alpha])
-                    dt2_dR = self._amplitude_response(m, correlated, df_dR, dERI_dR)
-                    dN_dR = self._normalization_derivative(correlated.t2, dt2_dR)
+                    dt1_dR, dt2_dR = self._amplitude_response(m, correlated, df_dR, dERI_dR)
+                    dN_dR = self._normalization_derivative(correlated.t1, dt1_dR, correlated.t2, dt2_dR)
                 for beta in range(3):
                     element = N**2 * self._reference_overlap(m, U_F[beta], U_R, half_S)
                     if correlated is not None:
-                        t2 = correlated.t2
+                        t1, t2 = correlated.t1, correlated.t2
                         element += self._doubles_doubles_overlap(m, orbitals, N, t2, U_F[beta], dT2_dF[beta], U_R,
                                                                  half_S, dt2_dR)
                         if normalization == 'full':
                             element += self._doubles_normalization_overlap(m, orbitals, N, dN_dR, t2, U_F[beta],
                                                                            dT2_dF[beta])
+                        if t1 is not None:
+                            singles = (m, orbitals, N, t1, t2, U_F[beta], dT1_dF[beta], dT2_dF[beta], U_R, half_S,
+                                       dt1_dR, dt2_dR)
+                            element += self._singles_reference_overlap(*singles)
+                            element += self._reference_singles_overlap(*singles)
+                            element += self._singles_singles_overlap(*singles)
+                            element += self._doubles_singles_overlap(*singles)
+                            element += self._singles_doubles_overlap(*singles)
+                            if normalization == 'full':
+                                element += self._singles_normalization_overlap(m, orbitals, N, dN_dR, t1, t2,
+                                                                               U_F[beta], dT1_dF[beta])
                     electronic[lambda_alpha, beta] = element
         electronic *= self.perturbation.overlap_prefactor
 
@@ -186,13 +206,22 @@ class AnalyticTensor(AnalyticDerivative):
             wfn_MP2 = mp2_wfn(self.parameters, self.wfn)
             _, t2 = wfn_MP2.solve_MP2()
             reference = CorrelatedReference(method, t2, wfn_MP2.D_ijab, N=1)
-        else:
+        elif method == 'CID':
             wfn_CID = ci_wfn(self.parameters, self.wfn)
             E_CID, t2 = wfn_CID.solve_CID()
-            D_pq, D_pqrs = self._cid_densities(m, t2)
+            D_pq, D_pqrs = self._ci_densities(m, None, t2)
             reference = CorrelatedReference(method, t2, wfn_CID.D_ijab, N=1, energy=E_CID, D_pq=D_pq, D_pqrs=D_pqrs)
+        else:
+            wfn_CISD = ci_wfn(self.parameters, self.wfn)
+            E_CISD, t1, t2 = wfn_CISD.solve_CISD()
+            D_pq, D_pqrs = self._ci_densities(m, t1, t2)
+            reference = CorrelatedReference(method, t2, wfn_CISD.D_ijab, N=1, t1=t1, D_ia=wfn_CISD.D_ia,
+                                            energy=E_CISD, D_pq=D_pq, D_pqrs=D_pqrs)
         if normalization == 'full':
-            reference.N = 1 / np.sqrt(1 + oe.contract('ijab,ijab', t2, 2 * t2 - t2.swapaxes(2, 3)))
+            norm_squared = 1 + oe.contract('ijab,ijab', t2, 2 * t2 - t2.swapaxes(2, 3))
+            if reference.t1 is not None:
+                norm_squared += 2 * oe.contract('ia,ia', reference.t1, reference.t1)
+            reference.N = 1 / np.sqrt(norm_squared)
         return reference
 
 
@@ -217,6 +246,8 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         U_F : list of ndarray
             Orbital response for each field direction beta.
+        dT1_dF : list of ndarray or None
+            dt1/dF_beta for each direction; None for RHF, and a list of None for MP2 and CID.
         dT2_dF : list of ndarray or None
             dt2/dF_beta for each direction; None for RHF.
         """
@@ -224,18 +255,20 @@ class AnalyticTensor(AnalyticDerivative):
         skeleton_F = self._skeleton_derivatives(m, field_key, origin=origin)
         U_F = self._solve_cphf(m, kernel_F, skeleton_F.F, orbitals=orbitals)
         if correlated is None:
-            return U_F, None
-        dT2_dF = []
+            return U_F, None, None
+        dT1_dF, dT2_dF = [], []
         for beta in range(3):
             df_dF = self._fock_derivative(m, kernel_F, U_F[beta], skeleton_F.F[beta])
             dERI_dF = self._eri_derivative(m, kernel_F, U_F[beta])
-            dT2_dF.append(self._amplitude_response(m, correlated, df_dF, dERI_dF))
-        return U_F, dT2_dF
+            dt1_dF, dt2_dF = self._amplitude_response(m, correlated, df_dF, dERI_dF)
+            dT1_dF.append(dt1_dF)
+            dT2_dF.append(dt2_dF)
+        return U_F, dT1_dF, dT2_dF
 
 
 
     def _amplitude_response(self, m, correlated, df, dERI):
-        """Return the derivative of the doubles amplitudes for one perturbation.
+        """Return the derivatives of the singles and doubles amplitudes for one perturbation.
 
         Parameters
         ----------
@@ -250,13 +283,15 @@ class AnalyticTensor(AnalyticDerivative):
 
         Returns
         -------
-        ndarray
-            dt2 for the perturbation.
+        dt1 : ndarray or None
+            Derivative of the singles amplitudes (CISD); None for MP2 and CID.
+        dt2 : ndarray
+            Derivative of the doubles amplitudes.
 
         Notes
         -----
-        The driver is d<ab|ij>, not d<ij|ab>: for an imaginary perturbation the two are complex conjugates. For a real
-        one they are equal.
+        The doubles driver is d<ab|ij>, not d<ij|ab>: for an imaginary perturbation the two are complex conjugates.
+        For a real one they are equal.
         """
         o_, v_ = m.o_, m.v_
         dERI_abij = dERI.swapaxes(0, 2).swapaxes(1, 3)[o_, o_, v_, v_]
@@ -268,8 +303,10 @@ class AnalyticTensor(AnalyticDerivative):
             dt2 += oe.contract('bc,ijac->ijab', df[v_, v_], t2)
             dt2 -= oe.contract('ki,kjab->ijab', df[o_, o_], t2)
             dt2 -= oe.contract('kj,ikab->ijab', df[o_, o_], t2)
-            return dt2 / correlated.D_ijab
-        return self._cid_amplitude_response(m, correlated, df, dERI, dERI_abij)
+            return None, dt2 / correlated.D_ijab
+        if correlated.method == 'CID':
+            return None, self._cid_amplitude_response(m, correlated, df, dERI, dERI_abij)
+        return self._cisd_amplitude_response(m, correlated, df, dERI, dERI_abij)
 
 
 
@@ -348,6 +385,156 @@ class AnalyticTensor(AnalyticDerivative):
 
 
 
+    def _cisd_amplitude_response(self, m, correlated, df, dERI, dERI_abij):
+        """Solve the derivative CISD equations for dt1 and dt2.
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        correlated : CorrelatedReference
+            Unperturbed CISD wavefunction.
+        df : ndarray
+            Derivative of the Fock matrix, MO basis.
+        dERI : ndarray
+            Derivative two-electron integrals, MO basis.
+        dERI_abij : ndarray
+            The d<ab|ij> block of dERI, the driver of the doubles equations.
+
+        Returns
+        -------
+        dt1, dt2 : ndarray
+            Converged to parameters['e_convergence'] in the projected energy derivative and
+            parameters['d_convergence'] in dt1 and dt2.
+
+        Notes
+        -----
+        As for CID, with the singles added: the singles driver is df_ai (not df_ia, for the same reason as the doubles
+        driver), and the singles and doubles couple through the f_ov and three-occupied/three-virtual integrals. Each
+        cycle adds each residual divided by its orbital-energy denominators, D_ia or D_ijab, with DIIS on the two
+        together. The starting guess uses the energy derivative from the CISD densities, which only sets the starting
+        point.
+        """
+        o_, v_, t_ = m.o_, m.v_, m.t_
+        t1, t2, E_CISD = correlated.t1, correlated.t2, correlated.energy
+        D_ia, D_ijab = correlated.D_ia, correlated.D_ijab
+        ERI, F = m.ERI, m.F
+        ERI_ijab = 2.0 * ERI[o_, o_, v_, v_] - ERI.swapaxes(2, 3)[o_, o_, v_, v_]
+        dERI_ijab = 2.0 * dERI[o_, o_, v_, v_] - dERI.swapaxes(2, 3)[o_, o_, v_, v_]
+
+        def projected_energy_derivative(dt1, dt2):
+            return (2.0 * oe.contract('ia,ia->', t1, df[o_, v_]) + oe.contract('ijab,ijab->', t2, dERI_ijab)
+                    + 2.0 * oe.contract('ia,ia->', dt1, F[o_, v_]) + oe.contract('ijab,ijab->', dt2, ERI_ijab))
+
+        dE = oe.contract('pq,pq->', df[t_, t_], correlated.D_pq) + oe.contract('pqrs,pqrs->', dERI[t_, t_, t_, t_],
+                                                                              correlated.D_pqrs)
+        # The parts of the residuals that do not depend on dt1 and dt2 are fixed by the perturbation; built once.
+        dH_singles = self._singles_hamiltonian_product(m, df, dERI, t1, t2)
+        dH_doubles = self._singles_doubles_coupling(m, dERI, t1) + self._doubles_hamiltonian_product(m, df, dERI, t2)
+        dt1 = (-dE * t1 + dH_singles) / D_ia
+        dt2 = (-dE * t2 + dH_doubles) / D_ijab
+        dE_proj = projected_energy_derivative(dt1, dt2)
+        driver_singles = df.swapaxes(0, 1)[o_, v_] + dH_singles
+        driver_doubles = dERI_abij + dH_doubles
+
+        iteration = 1
+        while iteration <= self.parameters['max_iterations']:
+            dE_proj_old = dE_proj
+            dt1_old = dt1.copy()
+            dt2_old = dt2.copy()
+
+            residual_singles = (driver_singles - dE_proj * t1 - E_CISD * dt1
+                                + self._singles_hamiltonian_product(m, F, ERI, dt1, dt2))
+            residual_doubles = (driver_doubles - dE_proj * t2 - E_CISD * dt2
+                                + self._singles_doubles_coupling(m, ERI, dt1)
+                                + self._doubles_hamiltonian_product(m, F, ERI, dt2))
+            dt1 = dt1 + residual_singles / D_ia
+            dt2 = dt2 + residual_doubles / D_ijab
+
+            if self.parameters['DIIS']:
+                residual_vector = np.concatenate((np.reshape(residual_singles, (-1)),
+                                                  np.reshape(residual_doubles, (-1))))
+                amplitude_vector = np.concatenate((np.reshape(dt1, (-1)), np.reshape(dt2, (-1))))
+                if iteration == 1:
+                    amplitude_history = np.atleast_2d(amplitude_vector).T
+                    residual_history = np.atleast_2d(residual_vector).T
+                amplitude_vector, residual_history, amplitude_history = solve_general_DIIS(
+                    self.parameters, residual_vector, amplitude_vector, residual_history, amplitude_history, iteration)
+                dt1 = np.reshape(amplitude_vector[:dt1.size], dt1.shape)
+                dt2 = np.reshape(amplitude_vector[dt1.size:], dt2.shape)
+
+            dE_proj = projected_energy_derivative(dt1, dt2)
+            rms_dt1 = np.sqrt(oe.contract('ia,ia->', dt1_old - dt1, dt1_old - dt1))
+            rms_dt2 = np.sqrt(oe.contract('ijab,ijab->', dt2_old - dt2, dt2_old - dt2))
+            delta_dE_proj = dE_proj_old - dE_proj
+            converged = (abs(delta_dE_proj) < self.parameters['e_convergence']
+                         and rms_dt1 < self.parameters['d_convergence'] and rms_dt2 < self.parameters['d_convergence'])
+            if iteration > 1 and converged:
+                break
+            if iteration == self.parameters['max_iterations'] and not converged:
+                print("Not converged.")
+            iteration += 1
+        return dt1, dt2
+
+
+
+    @staticmethod
+    def _singles_hamiltonian_product(m, f, g, c1, c2):
+        """Return the one- and two-electron couplings of c1 and c2 into the singles space.
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        f : ndarray
+            Fock matrix (or its derivative), MO basis.
+        g : ndarray
+            Two-electron integrals <pq|rs> (or their derivative), MO basis.
+        c1, c2 : ndarray
+            Singles and doubles amplitudes acted on.
+
+        Returns
+        -------
+        ndarray
+            The f and g terms of the CISD singles residual acting on c1 and c2 (the energy term excluded).
+        """
+        o_, v_ = m.o_, m.v_
+        product = -oe.contract('ji,ja->ia', f[o_, o_], c1)
+        product += oe.contract('ab,ib->ia', f[v_, v_], c1)
+        product += oe.contract('jabi,jb->ia', 2.0 * g[o_, v_, v_, o_] - g.swapaxes(2, 3)[o_, v_, v_, o_], c1)
+        product += oe.contract('jb,ijab->ia', f[o_, v_], 2.0 * c2 - c2.swapaxes(2, 3))
+        product += oe.contract('ajbc,ijbc->ia', 2.0 * g[v_, o_, v_, v_] - g.swapaxes(2, 3)[v_, o_, v_, v_], c2)
+        product -= oe.contract('kjib,kjab->ia', 2.0 * g[o_, o_, o_, v_] - g.swapaxes(2, 3)[o_, o_, o_, v_], c2)
+        return product
+
+
+
+    @staticmethod
+    def _singles_doubles_coupling(m, g, c1):
+        """Return the two-electron coupling of singles amplitudes c1 into the doubles space.
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        g : ndarray
+            Two-electron integrals <pq|rs> (or their derivative), MO basis.
+        c1 : ndarray
+            Singles amplitudes acted on.
+
+        Returns
+        -------
+        ndarray
+        """
+        o_, v_ = m.o_, m.v_
+        coupling = oe.contract('abcj,ic->ijab', g[v_, v_, v_, o_], c1)
+        coupling += oe.contract('abic,jc->ijab', g[v_, v_, o_, v_], c1)
+        coupling -= oe.contract('kbij,ka->ijab', g[o_, v_, o_, o_], c1)
+        coupling -= oe.contract('akij,kb->ijab', g[v_, o_, o_, o_], c1)
+        return coupling
+
+
+
     @staticmethod
     def _doubles_hamiltonian_product(m, f, g, c2):
         """Return the one- and two-electron couplings of doubles amplitudes c2 within the doubles space.
@@ -388,23 +575,29 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _cid_densities(m, t2):
-        """Return the CID one- and two-particle densities, fully normalized, over the active orbitals.
+    def _ci_densities(m, t1, t2):
+        """Return the CI one- and two-particle densities, fully normalized, over the active orbitals.
 
         Parameters
         ----------
         m : MOBasis
             MO basis bookkeeping.
+        t1 : ndarray or None
+            CISD singles amplitudes, intermediate normalization; None for CID.
         t2 : ndarray
-            CID doubles amplitudes, intermediate normalization.
+            Doubles amplitudes, intermediate normalization.
 
         Returns
         -------
         D_pq, D_pqrs : ndarray
-            One- and two-particle densities; contracted with df and dERI they give the CID energy derivative.
+            One- and two-particle densities; contracted with df and dERI they give the CI energy derivative, used
+            only as the starting guess of the amplitude responses.
         """
         o_, v_, t_ = m.o_, m.v_, m.t_
-        N = 1 / np.sqrt(1 + oe.contract('ijab,ijab->', np.conjugate(t2), 2 * t2 - t2.swapaxes(2, 3)))
+        norm_squared = 1 + oe.contract('ijab,ijab->', np.conjugate(t2), 2 * t2 - t2.swapaxes(2, 3))
+        if t1 is not None:
+            norm_squared += 2 * oe.contract('ia,ia->', np.conjugate(t1), t1)
+        N = 1 / np.sqrt(norm_squared)
         t0_n = N
         t2_n = t2 * N
         t2_n_tilde = 2 * t2_n - t2_n.swapaxes(2, 3)
@@ -423,18 +616,50 @@ class AnalyticTensor(AnalyticDerivative):
         D_pqrs[v_, o_, v_, o_] -= 4 * oe.contract('jkca,ikcb->aibj', np.conjugate(t2_n), t2_n)
         D_pqrs[o_, o_, v_, v_] += np.conjugate(t0_n) * t2_n_tilde
         D_pqrs[v_, v_, o_, o_] += np.conjugate(t2_n_tilde.swapaxes(0, 2).swapaxes(1, 3)) * t0_n
+
+        if t1 is not None:
+            t1_n = t1 * N
+            D_pq[o_, o_] -= 2 * oe.contract('ja,ia->ij', np.conjugate(t1_n), t1_n)
+            D_pq[v_, v_] += 2 * oe.contract('ia,ib->ab', np.conjugate(t1_n), t1_n)
+            D_pq[o_, v_] += 2 * np.conjugate(t0_n) * t1_n + 2 * oe.contract('jb,ijab->ia', np.conjugate(t1_n),
+                                                                             t2_n - t2_n.swapaxes(2, 3))
+            D_pq[v_, o_] += 2 * np.conjugate(t1_n.T) * t0_n + 2 * oe.contract('ijab,jb->ai',
+                                                                               np.conjugate(t2_n - t2_n.swapaxes(2, 3)),
+                                                                               t1_n)
+            D_pqrs[o_, v_, v_, o_] += 4 * oe.contract('ja,ib->iabj', np.conjugate(t1_n), t1_n)
+            D_pqrs[o_, v_, o_, v_] -= 2 * oe.contract('ja,ib->iajb', np.conjugate(t1_n), t1_n)
+            D_pqrs[v_, o_, v_, v_] += 2 * oe.contract('ja,ijcb->aibc', np.conjugate(t1_n), t2_n_tilde)
+            D_pqrs[o_, v_, o_, o_] -= 2 * oe.contract('kjab,ib->iajk', np.conjugate(t2_n_tilde), t1_n)
+            D_pqrs[v_, v_, v_, o_] += 2 * oe.contract('jiab,jc->abci', np.conjugate(t2_n_tilde), t1_n)
+            D_pqrs[o_, o_, o_, v_] -= 2 * oe.contract('kb,ijba->ijka', np.conjugate(t1_n), t2_n_tilde)
         return D_pq[t_, t_], D_pqrs[t_, t_, t_, t_]
 
 
 
     @staticmethod
-    def _normalization_derivative(t2, dt2_dR):
-        """Return dN/dR for the full normalization N = 1 / sqrt(1 + <t2|2 t2 - t2~>)."""
+    def _normalization_derivative(t1, dt1_dR, t2, dt2_dR):
+        """Return dN/dR for the full normalization N = 1 / sqrt(1 + 2 <t1|t1> + <t2|2 t2 - t2~>).
+
+        Parameters
+        ----------
+        t1, dt1_dR : ndarray or None
+            Singles amplitudes and their derivative (CISD); None for MP2 and CID.
+        t2, dt2_dR : ndarray
+            Doubles amplitudes and their derivative.
+
+        Returns
+        -------
+        float
+        """
         t2_tilde = 2 * t2 - t2.swapaxes(2, 3)
-        dN = -(1 / np.sqrt((1 + oe.contract('ijab,ijab', np.conjugate(t2), t2_tilde))**3))
-        dN *= 0.5 * (oe.contract('ijab,ijab', np.conjugate(dt2_dR), t2_tilde)
-                     + oe.contract('ijab,ijab', dt2_dR, np.conjugate(t2_tilde)))
-        return dN
+        norm_squared = 1 + oe.contract('ijab,ijab', np.conjugate(t2), t2_tilde)
+        d_norm_squared = (oe.contract('ijab,ijab', np.conjugate(dt2_dR), t2_tilde)
+                          + oe.contract('ijab,ijab', dt2_dR, np.conjugate(t2_tilde)))
+        if t1 is not None:
+            norm_squared += 2 * oe.contract('ia,ia', np.conjugate(t1), t1)
+            d_norm_squared += (2 * oe.contract('ia,ia', np.conjugate(dt1_dR), t1)
+                               + 2 * oe.contract('ia,ia', dt1_dR, np.conjugate(t1)))
+        return -(1 / np.sqrt(norm_squared**3)) * 0.5 * d_norm_squared
 
 
 
@@ -546,4 +771,308 @@ class AnalyticTensor(AnalyticDerivative):
         if orbitals == 'canonical':
             overlap -= N * dN_dR * 2.0 * oe.contract('ijab,kjab,ki', t2_tilde, t2, U_F[o_, o_])
             overlap += N * dN_dR * 2.0 * oe.contract('ijab,ijcb,ac', t2_tilde, t2, U_F[v_, v_])
+        return overlap
+
+
+
+    @staticmethod
+    def _singles_reference_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+        """Return the singles-reference contribution to Im <dPsi/dR|dPsi/dF> (CISD): singles in the nuclear
+        derivative, reference in the field derivative.
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        orbitals : {'non-canonical', 'canonical'}
+            Orbital convention; selects the term list.
+        N : float
+            Normalization of the wavefunction.
+        t1, t2 : ndarray
+            Singles and doubles amplitudes.
+        U_F, dt1_dF, dt2_dF : ndarray
+            Orbital and amplitude responses to one field direction.
+        U_R, half_S, dt1_dR, dt2_dR : ndarray
+            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+
+        Returns
+        -------
+        float
+        """
+        o_, v_, o = m.o_, m.v_, m.o
+        overlap = 0.0
+
+        if orbitals == 'canonical':
+            overlap += N**2 * 2 * oe.contract("ia,ai", dt1_dR, U_F[v_,o_])
+            overlap += N**2 * 2 * oe.contract("ia,ei,ea", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T)
+            overlap -= N**2 * 2 * oe.contract("ia,am,im", t1, U_F[v_,o], U_R[o_,o] + half_S[o,o_].T)
+
+        if orbitals == 'non-canonical':
+            overlap += N**2 * 2 * oe.contract("ia,ai", dt1_dR, U_F[v_,o_])
+            overlap += N**2 * 2 * oe.contract("ia,ei,ea", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T)
+            overlap -= N**2 * 2 * oe.contract("ia,am,im", t1, U_F[v_,o], U_R[o_,o] + half_S[o,o_].T)
+
+        return overlap
+
+
+
+    @staticmethod
+    def _reference_singles_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+        """Return the reference-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD): reference in the nuclear
+        derivative, singles in the field derivative.
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        orbitals : {'non-canonical', 'canonical'}
+            Orbital convention; selects the term list.
+        N : float
+            Normalization of the wavefunction.
+        t1, t2 : ndarray
+            Singles and doubles amplitudes.
+        U_F, dt1_dF, dt2_dF : ndarray
+            Orbital and amplitude responses to one field direction.
+        U_R, half_S, dt1_dR, dt2_dR : ndarray
+            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+
+        Returns
+        -------
+        float
+        """
+        o_, v_, o = m.o_, m.v_, m.o
+        overlap = 0.0
+
+        if orbitals == 'canonical':
+            overlap += N**2 * 2 * oe.contract("kc,ck", dt1_dF, U_R[v_,o_] + half_S[o_,v_].T)
+            overlap += N**2 * 2 * oe.contract("kc,fc,fk", t1, U_F[v_,v_], U_R[v_,o_] + half_S[o_,v_].T)
+            overlap -= N**2 * 2 * oe.contract("kc,kn,cn", t1, U_F[o_,o], U_R[v_,o] + half_S[o,v_].T)
+
+        if orbitals == 'non-canonical':
+            overlap += N**2 * 2 * oe.contract("ia,ai", dt1_dF, U_R[v_,o_] + half_S[o_,v_].T)
+            overlap -= N**2 * 2 * oe.contract("ia,im,am", t1, U_F[o_,o], U_R[v_,o] + half_S[o,v_].T)
+
+        return overlap
+
+
+
+    @staticmethod
+    def _singles_singles_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+        """Return the singles-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD).
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        orbitals : {'non-canonical', 'canonical'}
+            Orbital convention; selects the term list.
+        N : float
+            Normalization of the wavefunction.
+        t1, t2 : ndarray
+            Singles and doubles amplitudes.
+        U_F, dt1_dF, dt2_dF : ndarray
+            Orbital and amplitude responses to one field direction.
+        U_R, half_S, dt1_dR, dt2_dR : ndarray
+            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+
+        Returns
+        -------
+        float
+        """
+        o_, v_, o = m.o_, m.v_, m.o
+        overlap = 0.0
+
+        if orbitals == 'canonical':
+            overlap += N**2 * 2 * oe.contract("ia,ia", dt1_dR, dt1_dF)
+            overlap += N**2 * 2 * oe.contract("kc,cf,kf", dt1_dR, U_F[v_,v_], t1)
+            overlap -= N**2 * 2 * oe.contract("kc,nk,nc", dt1_dR, U_F[o_,o_], t1)
+            overlap += N**2 * 2 * oe.contract("ia,ae,ie", dt1_dF, U_R[v_,v_] + half_S[v_,v_].T, t1)
+            overlap -= N**2 * 2 * oe.contract("ia,mi,ma", dt1_dF, U_R[o_,o_] + half_S[o_,o_].T, t1)
+            overlap += N**2 * 2 * oe.contract("kc,fc,fa,ka", t1, U_F[v_,v_], U_R[v_,v_] + half_S[v_,v_].T, t1)
+            # TPD Contributor - Remove
+            overlap -= N**2 * 2 * oe.contract("kc,fc,ik,if", t1, U_F[v_,v_], U_R[o_,o_] + half_S[o_,o_].T, t1)
+            # TPD Contributor - Remove
+            overlap -= N**2 * 2 * oe.contract("kc,kn,ca,na", t1, U_F[o_,o_], U_R[v_,v_] + half_S[v_,v_].T, t1)
+            overlap += N**2 * 2 * oe.contract("kc,kn,in,ic", t1, U_F[o_,o], U_R[o_,o] + half_S[o,o_].T, t1)
+            # TPD Contributor - Remove
+            overlap += N**2 * 4 * oe.contract("kc,kc,ia,ia", t1, U_F[o_,v_], U_R[o_,v_] + half_S[v_,o_].T, t1)
+            overlap += N**2 * 4 * oe.contract("kc,fn,fn,kc", t1, U_F[v_,o], U_R[v_,o] + half_S[o,v_].T, t1)
+            overlap -= N**2 * 2 * oe.contract("kc,fn,fk,nc", t1, U_F[v_,o_], U_R[v_,o_] + half_S[o_,v_].T, t1)
+            overlap -= N**2 * 2 * oe.contract("kc,fn,cn,kf", t1, U_F[v_,o], U_R[v_,o] + half_S[o,v_].T, t1)
+            # TPD Contributor - Remove
+            overlap += N**2 * 4 * oe.contract("kc,fn,ck,nf", t1, U_F[v_,o_], U_R[v_,o_] + half_S[o_,v_].T, t1)
+
+        if orbitals == 'non-canonical':
+            overlap += N**2 * 2 * oe.contract("ia,ia", dt1_dR, dt1_dF)
+            overlap += N**2 * 2 * oe.contract("ia,ae,ie", dt1_dF, U_R[v_,v_] + half_S[v_,v_].T, t1)
+            overlap -= N**2 * 2 * oe.contract("ia,mi,ma", dt1_dF, U_R[o_,o_] + half_S[o_,o_].T, t1)
+            overlap += N**2 * 2 * oe.contract("ia,im,km,ka", t1, U_F[o_,o], U_R[o_,o] + half_S[o,o_].T, t1)
+            overlap += N**2 * 4 * oe.contract("ia,ia,kc,kc", t1, U_F[o_,v_], U_R[o_,v_] + half_S[v_,o_].T, t1)
+            overlap += N**2 * 4 * oe.contract("ia,em,em,ia", t1, U_F[v_,o], U_R[v_,o] + half_S[o,v_].T, t1)
+            overlap -= N**2 * 2 * oe.contract("ia,em,ei,ma", t1, U_F[v_,o_], U_R[v_,o_] + half_S[o_,v_].T, t1)
+            overlap -= N**2 * 2 * oe.contract("ia,em,am,ie", t1, U_F[v_,o], U_R[v_,o] + half_S[o,v_].T, t1)
+            overlap += N**2 * 4 * oe.contract("ia,em,ai,me", t1, U_F[v_,o_], U_R[v_,o_] + half_S[o_,v_].T, t1)
+
+        return overlap
+
+
+
+    @staticmethod
+    def _doubles_singles_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+        """Return the doubles-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD): doubles in the nuclear
+        derivative, singles in the field derivative.
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        orbitals : {'non-canonical', 'canonical'}
+            Orbital convention; selects the term list.
+        N : float
+            Normalization of the wavefunction.
+        t1, t2 : ndarray
+            Singles and doubles amplitudes.
+        U_F, dt1_dF, dt2_dF : ndarray
+            Orbital and amplitude responses to one field direction.
+        U_R, half_S, dt1_dR, dt2_dR : ndarray
+            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+
+        Returns
+        -------
+        float
+        """
+        o_, v_, o = m.o_, m.v_, m.o
+        overlap = 0.0
+
+        if orbitals == 'canonical':
+            overlap += N**2 * 2 * oe.contract("ijab,bj,ia", 2*dt2_dR - dt2_dR.swapaxes(2,3), U_F[v_,o_], t1)
+            overlap += N**2 * 2 * oe.contract("kc,ia,ikac", dt1_dF, U_R[o_,v_] + half_S[v_,o_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            # TPD Contributor - Remove
+            overlap += N**2 * 2 * oe.contract("kc,fc,ia,ikaf", t1, U_F[v_,v_], U_R[o_,v_] + half_S[v_,o_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            # TPD Contributor - Remove
+            overlap -= N**2 * 2 * oe.contract("kc,kn,ia,inac", t1, U_F[o_,o_], U_R[o_,v_] + half_S[v_,o_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            # TPD Contributor - Remove
+            overlap -= N**2 * 2 * oe.contract("kc,fn,ik,incf", t1, U_F[v_,o_], U_R[o_,o_] + half_S[o_,o_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            overlap -= N**2 * 2 * oe.contract("kc,fn,in,ikfc", t1, U_F[v_,o], U_R[o_,o] + half_S[o,o_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            # TPD Contributor - Remove
+            overlap += N**2 * 2 * oe.contract("kc,fn,ca,knaf", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            overlap += N**2 * 2 * oe.contract("kc,fn,fa,knca", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+
+        if orbitals == 'non-canonical':
+            overlap += N**2 * 2 * oe.contract("ijab,bj,ia", 2*dt2_dR - dt2_dR.swapaxes(2,3), U_F[v_,o_], t1)
+            overlap += N**2 * 2 * oe.contract("ia,kc,ikac", dt1_dF, U_R[o_,v_] + half_S[v_,o_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            overlap -= N**2 * 2 * oe.contract("ia,em,km,kiea", t1, U_F[v_,o], U_R[o_,o] + half_S[o,o_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            overlap += N**2 * 2 * oe.contract("ia,em,ec,imac", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+
+        return overlap
+
+
+
+    @staticmethod
+    def _singles_doubles_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+        """Return the singles-doubles contribution to Im <dPsi/dR|dPsi/dF> (CISD): singles in the nuclear
+        derivative, doubles in the field derivative.
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        orbitals : {'non-canonical', 'canonical'}
+            Orbital convention; selects the term list.
+        N : float
+            Normalization of the wavefunction.
+        t1, t2 : ndarray
+            Singles and doubles amplitudes.
+        U_F, dt1_dF, dt2_dF : ndarray
+            Orbital and amplitude responses to one field direction.
+        U_R, half_S, dt1_dR, dt2_dR : ndarray
+            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+
+        Returns
+        -------
+        float
+        """
+        o_, v_, o = m.o_, m.v_, m.o
+        overlap = 0.0
+
+        if orbitals == 'canonical':
+            overlap += N**2 * 2 * oe.contract("ia,kc,ikac", dt1_dR, U_F[o_,v_], 2*t2 - t2.swapaxes(2,3))
+            overlap += N**2 * 2 * oe.contract("klcd,dl,kc", 2*dt2_dF - dt2_dF.swapaxes(2,3),
+                                              U_R[v_,o_] + half_S[o_,v_].T, t1)
+            # TPD Contributor - Remove
+            overlap += N**2 * 2 * oe.contract("ia,kc,ea,kice", t1, U_F[o_,v_], U_R[v_,v_] + half_S[v_,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            # TPD Contributor - Remove
+            overlap -= N**2 * 2 * oe.contract("ia,kc,im,kmca", t1, U_F[o_,v_], U_R[o_,o_] + half_S[o_,o_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            # TPD Contributor - Remove
+            overlap += N**2 * 2 * oe.contract("ia,ac,em,imce", t1, U_F[v_,v_], U_R[v_,o_] + half_S[o_,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            overlap += N**2 * 2 * oe.contract("ia,ec,em,imac", t1, U_F[v_,v_], U_R[v_,o_] + half_S[o_,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            # TPD Contributor - Remove
+            overlap -= N**2 * 2 * oe.contract("ia,ki,em,kmae", t1, U_F[o_,o_], U_R[v_,o_] + half_S[o_,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+            overlap -= N**2 * 2 * oe.contract("ia,km,em,kiea", t1, U_F[o_,o], U_R[v_,o] + half_S[o,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+
+        if orbitals == 'non-canonical':
+            overlap += N**2 * 2 * oe.contract("ia,kc,ikac", dt1_dR, U_F[o_,v_], 2*t2 - t2.swapaxes(2,3))
+            overlap += N**2 * 2 * oe.contract("ijab,bj,ia", 2*dt2_dF - dt2_dF.swapaxes(2,3),
+                                              U_R[v_,o_] + half_S[o_,v_].T, t1)
+            overlap -= N**2 * 2 * oe.contract("ia,km,em,kiea", t1, U_F[o_,o], U_R[v_,o] + half_S[o,v_].T,
+                                              2*t2 - t2.swapaxes(2,3))
+
+        return overlap
+
+
+
+    @staticmethod
+    def _singles_normalization_overlap(m, orbitals, N, dN_dR, t1, t2, U_F, dt1_dF):
+        """Return the full-normalization terms of Im <dPsi/dR|dPsi/dF> that involve the singles (CISD).
+
+        Parameters
+        ----------
+        m : MOBasis
+            MO basis bookkeeping.
+        orbitals : {'non-canonical', 'canonical'}
+            Orbital convention; selects the term list.
+        N, dN_dR : float
+            Normalization and its derivative for one nuclear displacement.
+        t1, t2 : ndarray
+            Singles and doubles amplitudes.
+        U_F, dt1_dF : ndarray
+            Orbital and singles responses to one field direction.
+
+        Returns
+        -------
+        float
+        """
+        o_, v_ = m.o_, m.v_
+        overlap = 0.0
+
+        if orbitals == 'canonical':
+            overlap += N * dN_dR * 2 * oe.contract("ia,ai", t1, U_F[v_, o_])
+            overlap += N * dN_dR * 2 * oe.contract("kc,kc", t1, U_F[o_, v_])
+            overlap += N * dN_dR * 2 * oe.contract("ia,ia", t1, dt1_dF)
+            overlap += N * dN_dR * 2 * oe.contract("kc,cf,kf", t1, U_F[v_,v_], t1)
+            overlap -= N * dN_dR * 2 * oe.contract("kc,nk,nc", t1, U_F[o_,o_], t1)
+            overlap += N * dN_dR * 2 * oe.contract("ijab,bj,ia", 2*t2 - t2.swapaxes(2,3), U_F[v_,o_], t1)
+            overlap += N * dN_dR * 2 * oe.contract("ia,kc,ikac", t1, U_F[o_,v_], 2*t2 - t2.swapaxes(2,3))
+
+        if orbitals == 'non-canonical':
+            overlap += N * dN_dR * 4 * oe.contract("ia,ai", t1, U_F[v_, o_])
+            overlap += N * dN_dR * 2 * oe.contract("ia,ia", t1, dt1_dF)
+            overlap += N * dN_dR * 4 * oe.contract("ijab,bj,ia", 2*t2 - t2.swapaxes(2,3), U_F[v_,o_], t1)
+
         return overlap
