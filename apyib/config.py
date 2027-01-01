@@ -22,6 +22,8 @@ _OPTIONAL_DEFAULTS = {
     'F_el': None,
     'F_mag': None,
     'F_mom': None,
+    'e_convergence_correlated': None,   # None: e_convergence (utils.get_correlated_convergence)
+    't_convergence': None,              # None: d_convergence
 }
 
 

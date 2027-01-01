@@ -7,6 +7,56 @@ from apyib.perturbations import get_field
 
 
 
+class ConvergenceError(RuntimeError):
+    """Raised when an iterative solver reaches max_iterations without meeting its convergence criteria.
+
+    Attributes
+    ----------
+    solver : str
+        The solver that stopped, e.g. 'SCF' or 'CISD (SO)'.
+    iterations : int
+        The number of iterations taken.
+    changes : dict of str to float
+        The size of the last change in each tested quantity: 'E' (energy), 'D' (density), 't1', 't2' (amplitudes).
+    thresholds : dict of str to float
+        The threshold for each tested quantity.
+    """
+
+    def __init__(self, solver, iterations, changes, thresholds):
+        self.solver, self.iterations, self.changes, self.thresholds = solver, iterations, changes, thresholds
+        report = ', '.join(f"|delta {name}| = {changes[name]:.2e} (threshold {thresholds[name]:.0e}"
+                           f"{'' if changes[name] < thresholds[name] else ', not met'})" for name in changes)
+        super().__init__(f"{solver} did not converge in {iterations} iterations: {report}.")
+
+
+def get_correlated_convergence(parameters):
+    """Return the convergence thresholds of the correlated amplitude solvers.
+
+    Parameters
+    ----------
+    parameters : dict
+        Calculation parameters.
+
+    Returns
+    -------
+    e_convergence : float
+        Threshold on the change in the correlated energy (or its derivative) between iterations:
+        parameters['e_convergence_correlated'], or parameters['e_convergence'] when it is not given.
+    t_convergence : float
+        Threshold on the norm of the change in each amplitude block between iterations, sqrt(sum |t_old - t|^2):
+        parameters['t_convergence'], or parameters['d_convergence'] when it is not given.
+
+    Notes
+    -----
+    The SCF keeps e_convergence and d_convergence; these two let the CI and CC amplitudes (and their derivatives) be
+    converged separately. Left out, they reproduce the SCF thresholds, as every solver used before they existed.
+    """
+    e_convergence = parameters.get('e_convergence_correlated')
+    t_convergence = parameters.get('t_convergence')
+    return (parameters['e_convergence'] if e_convergence is None else e_convergence,
+            parameters['d_convergence'] if t_convergence is None else t_convergence)
+
+
 def run_psi4(parameters, method='RHF'):
     """ 
     Run Psi4 for comparison to the apyib code. Note that psi4 does not do magnetic field perturbations.
