@@ -2,7 +2,7 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
-## 2027-01-01 15:47 -- Convergence criteria (branch `feat/convergence`, from `feat/optional-fields`, uncommitted)
+## 2027-01-01 15:47 -- Convergence criteria (branch `feat/convergence`, from `feat/optional-fields`, commit 334ef08)
 
 - utils.py: `ConvergenceError(RuntimeError)` (solver, iterations, last change and threshold of each tested quantity;
   the message marks the criteria not met) and `get_correlated_convergence(parameters)`, returning
