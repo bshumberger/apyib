@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   core on/off).
 
 ### Changed
+- `utils.compute_ERI_MO(ERI_AO, C)` is the one AO-to-MO two-electron transform, used by the wavefunctions and the
+  analytic derivatives, and returns `<pq|rs>` in place of `(pr|qs)`; `compute_ERI_SO(ERI_MO)` takes and
+  returns `<pq|rs>`, and `compute_ERI_SO` / `compute_F_SO` no longer take `wfn`. Scripts calling the old forms
+  must be updated.
 - Every iterative solver raises `ConvergenceError` when it does not converge, in place of a warning (SCF, CI, CC)
   or a printed message (the analytic CID and CISD amplitude responses). The amplitude change is measured as a
   true norm, sqrt(sum |t_old - t|^2), so complex amplitudes (in a magnetic field) are tested correctly.

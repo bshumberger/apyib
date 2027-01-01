@@ -247,32 +247,38 @@ def compute_F_MO(parameters, wfn, C_list):
 
 
 
-def compute_ERI_MO(parameters, wfn, C_list):
+def compute_ERI_MO(ERI_AO, C):
     """
-    Computes the MO basis electron repulsion integrals from the AO basis.
+    Computes the MO basis electron repulsion integrals <pq|rs> from the AO basis.
+
+    Parameters
+    ----------
+    ERI_AO : numpy.ndarray
+        AO basis integrals (mu nu|lambda sigma), as Psi4 gives them.
+    C : numpy.ndarray
+        Orbital coefficients, one column per orbital: all orbitals, or the active ones.
+
+    Returns
+    -------
+    ERI_MO : numpy.ndarray
+        ERI_MO[p,q,r,s] = <pq|rs> = int phi_p^*(1) phi_q^*(2) r_12^-1 phi_r(1) phi_s(2).
+
+    Notes
+    -----
+    <pq|rs> = (pr|qs) = sum C_mu,p^* C_lambda,r (mu lambda|nu sigma) C_nu,q^* C_sigma,s, built one orbital at a time
+    so each step is O(N^5) rather than a single O(N^8) contraction.
     """
-    # Set up the slices for frozen core, total, occupied, and virtual orbital subspaces.
-    f = C_list[0]
-    o = C_list[1]
-    v = C_list[2]
-    t = C_list[3]
-
-    C = wfn.C.copy()[:,t]
-
-    # Set up the two-electron AO integrals.
-    ERI_AO = wfn.H.ERI.copy()
-
-    # Compute the two-electron MO integrals.
+    # (pq|rs), one index at a time.
     ERI_MO = oe.contract('mnlg,gs->mnls', ERI_AO, C)
     ERI_MO = oe.contract('mnls,lr->mnrs', ERI_MO, np.conjugate(C))
     ERI_MO = oe.contract('nq,mnrs->mqrs', C, ERI_MO)
     ERI_MO = oe.contract('mp,mqrs->pqrs', np.conjugate(C), ERI_MO)
 
-    return ERI_MO
+    return ERI_MO.swapaxes(1, 2)  # (pr|qs) -> <pq|rs>
 
 
 
-def compute_F_SO(wfn, F_MO):
+def compute_F_SO(F_MO):
     """
     Compute the spin orbital basis Fock matrix from the MO basis Fock matrix.
     """
@@ -306,9 +312,15 @@ def compute_F_SO(wfn, F_MO):
 
 
 
-def compute_ERI_SO(wfn, ERI_MO):
+def compute_ERI_SO(ERI_MO):
     """
-    Compute the spin orbital electron repulsion integrals from the MO basis electron repulsion integrals.
+    Compute the spin orbital electron repulsion integrals <pq|rs> from the MO basis integrals <pq|rs>.
+
+    Notes
+    -----
+    Spin orbital p is spatial orbital p//2 with spin alpha (p even) or beta (p odd). Electron 1 carries p and r,
+    electron 2 carries q and s, so <pq|rs>_SO = <pq|rs>_MO when p and r share a spin and q and s share a spin, and
+    zero otherwise.
     """
     # Compute the number of spin orbitals.
     #nSO = 2 * wfn.nbf
@@ -343,13 +355,13 @@ def compute_ERI_SO(wfn, ERI_MO):
                         s_spin = -1
 
                     # Compute the spin integration.
-                    spin_int_pq = p_spin * q_spin
-                    if spin_int_pq < 0:
-                        spin_int_pq = 0
-                    spin_int_rs = r_spin * s_spin
-                    if spin_int_rs < 0:
-                        spin_int_rs = 0
-                    spin_int = spin_int_pq * spin_int_rs
+                    spin_int_pr = p_spin * r_spin  # electron 1
+                    if spin_int_pr < 0:
+                        spin_int_pr = 0
+                    spin_int_qs = q_spin * s_spin  # electron 2
+                    if spin_int_qs < 0:
+                        spin_int_qs = 0
+                    spin_int = spin_int_pr * spin_int_qs
 
                     # Compute spin orbital matrix elements.
                     ERI_SO[p,q,r,s] = ERI_MO[p//2,q//2,r//2,s//2] * spin_int

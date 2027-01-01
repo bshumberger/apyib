@@ -2,6 +2,21 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2027-01-01 18:45 -- One shared AO-to-MO two-electron transform (branch `refactor/shared-eri-transform`, from main, uncommitted)
+
+- utils.compute_ERI_MO(ERI_AO, C) is the one AO-to-MO transform and returns <pq|rs> (was (pr|qs), with
+  (parameters, wfn, C_list)). The orbitals are passed explicitly: all of them in
+  AnalyticDerivative._setup_mo_basis, the active slice in the wavefunctions. Names kept (user's decision: clean code
+  over old outside scripts; the new arguments make any old-style call fail at once).
+- utils.compute_ERI_SO(ERI_MO) takes and returns <pq|rs>; the spin rule pairs (p,r) and (q,s), the indices of one
+  electron each (was (p,q) and (r,s), the chemist pairs). compute_F_SO(F_MO). Both drop their unused wfn argument.
+- The four-step transform in _setup_mo_basis and the nine hand swaps (pr|qs) -> <pq|rs> (ci_wfn 4, mp2_wfn 2, cc_wfn 1,
+  _setup_mo_basis 1, test_028 1) removed. Psi4's derivative integrals (analytic_base, skeleton ERI) keep their swap.
+- test_039_eri_transform.py: 8 tests. Every MP2/CID/CISD energy and amplitude (spatial and SO), CCSD with Lambda
+  (frozen core on and off), the CISD AAT and the RHF Hessian are bit-for-bit identical to main (H2O/STO-3G).
+  Mutations 9/9 caught; restored from copies.
+- freq.py and vcd.py: their unused imports of compute_F_SO and compute_ERI_SO removed (user's request).
+
 ## 2027-01-01 16:42 -- Clean Psi4's scratch files before every test (branch `fix/psi4-scratch-files`, from main, commit 33683a8)
 
 - CI, macOS Python 3.12 only, since the fix/small-bugs merge: test_035 `test_against_psi4[H2O2-6-31G*]` failed inside
