@@ -74,6 +74,19 @@ def test_zero_momentum():
     assert not hasattr(H_ref, 'T_nuc')
 
 
+@pytest.mark.parametrize('P_nuc', [[[0.0, 0.0, 0.0]] * 3, [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.01, 0.0]]],
+                         ids=['zero', 'nonzero'])
+def test_momentum_as_array(P_nuc):
+    # The SCF reads P_nuc the same way whether it is a list or a numpy array (an array used to raise in the check
+    # for whether P_nuc is given), and the total energy is the same.
+    psi4.core.be_quiet()
+    energies = []
+    for momentum in (P_nuc, np.array(P_nuc)):
+        parameters = _parameters(momentum)
+        energies.append(apyib.hf_wfn.hf_wfn(apyib.hamiltonian.Hamiltonian(parameters)).solve_SCF(parameters)[0])
+    assert energies[0] == energies[1]
+
+
 def test_nuclear_magnetic_moment_energy():
     # -m^n . B with m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston et al. 2024, Eq. 49). Only P_{H1,z} = 0.2 and
     # B_x = 0.01: (R x P)_x = R_y P_z - R_z P_y = 0.2 R_y, so E_nuc gains -(1/(2 M_H)) (0.2 R_y) 0.01.

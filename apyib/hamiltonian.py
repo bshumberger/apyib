@@ -69,6 +69,9 @@ class Hamiltonian(object):
         self.S = mints.ao_overlap().np       # S_{\mu\nu} = \int \phi_{\mu}^*(r) \phi_{\nu}(r) dr
 
         # ======================== Electric and Magnetic Fields ========================
+        # Checked whether or not a field is on, so a gauge origin that would be ignored is caught where it is given.
+        compute_magnetic_gauge_origin(parameters)
+
         # Checking for fields.
         E_field = False
         M_field = False

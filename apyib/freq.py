@@ -229,7 +229,7 @@ class frequency(object):
 
             return w_proj * conv_freq_au2wavenumber, S2
 
-        if PS == None:
+        if momentum_Hessian is None:
             # Mass weight the Cartesian coordinate Hessian [E_h / (m_e * a_0**2].
             mass_weight = np.eye((3 * self.natom))
             for i in range(3 * self.natom):

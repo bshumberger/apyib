@@ -85,7 +85,7 @@ class hf_wfn(object):
                 E_SCF += 0.5 * D[mu, nu] * ( H_core[mu, nu] + H_core[mu, nu] )
         E_tot = E_SCF.real + H.E_nuc
         # Adding nuclear kinetic energy (if required for phase-space).
-        if parameters.get('P_nuc', None) != None:
+        if parameters.get('P_nuc') is not None:
             E_tot = E_tot + H.T_nuc
 
         if print_level > 0:
@@ -128,7 +128,7 @@ class hf_wfn(object):
                     E_SCF += 0.5 * D[nu, mu] * ( H_core[mu, nu] + F[mu, nu] )
             E_tot = E_SCF + H.E_nuc
             # Adding nuclear kinetic energy (if required for phase-space).
-            if parameters.get('P_nuc', None) != None:
+            if parameters.get('P_nuc') is not None:
                 E_tot = E_tot + H.T_nuc
 
             # Compute the energy convergence.

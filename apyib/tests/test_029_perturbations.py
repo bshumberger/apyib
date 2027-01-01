@@ -1,5 +1,8 @@
 import numpy as np
+import psi4
+import pytest
 import apyib
+from ..data.molecules import moldict
 
 # Two atoms with charges and positions chosen so every entry can be worked by hand.
 geom = np.array([[1.0, 2.0, 3.0],
@@ -53,7 +56,24 @@ def test_magnetic_gauge_origin():
     origin = [0.5, -1.0, 2.0]
     compute = apyib.perturbations.compute_magnetic_gauge_origin
     assert np.array_equal(compute({}), np.zeros(3))
+    assert np.array_equal(compute({'magnetic_gauge_origin': 'common-origin'}), np.zeros(3))
     assert np.array_equal(compute({'magnetic_gauge_origin': 'distributed-origin'}), np.zeros(3))
-    assert np.array_equal(compute({'magnetic_gauge_origin': 'common-origin', 'gauge_origin': origin}), np.zeros(3))
     assert np.array_equal(compute({'magnetic_gauge_origin': 'distributed-origin', 'gauge_origin': origin}),
                           np.array(origin))
+
+
+@pytest.mark.parametrize('setting', [None, 'common-origin', 'GIAO'])
+def test_ignored_gauge_origin_raises(setting):
+    # A gauge origin without the distributed origin would be ignored, so it raises: in the rule itself, and when the
+    # Hamiltonian is built, with or without a magnetic field.
+    origin = [0.5, -1.0, 2.0]
+    parameters = {'gauge_origin': origin} if setting is None else {'magnetic_gauge_origin': setting,
+                                                                  'gauge_origin': origin}
+    with pytest.raises(ValueError, match='distributed-origin'):
+        apyib.perturbations.compute_magnetic_gauge_origin(parameters)
+    psi4.core.be_quiet()
+    hamiltonian_parameters = {'geom': moldict['H2O'], 'basis': 'STO-3G', 'method': 'RHF', 'e_convergence': 1e-10,
+                              'd_convergence': 1e-10, 'DIIS': True, 'freeze_core': False, 'F_el': [0.0, 0.0, 0.0],
+                              'F_mag': [0.0, 0.0, 0.0], 'max_iterations': 120, **parameters}
+    with pytest.raises(ValueError, match='distributed-origin'):
+        apyib.hamiltonian.Hamiltonian(hamiltonian_parameters)

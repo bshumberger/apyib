@@ -2,6 +2,18 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2027-01-01 15:14 -- Three small bugs (branch `fix/small-bugs`, commit 65b0f1a)
+
+- freq.py: `compute_freq_from_input` tested `if PS == None:`, a name removed earlier, so every call without a
+  momentum Hessian raised NameError; now `if momentum_Hessian is None:`. New test_036: H2O2/STO-3G frequencies
+  (moldict geometry, an RHF minimum) against Psi4's harmonic frequencies, 2e-6 cm^-1.
+- hf_wfn.py: the two `parameters.get('P_nuc', None) != None` checks raised for a numpy array; now `is not None`.
+  test_031: list and array momentum give the same SCF energy, zero and nonzero.
+- perturbations.compute_magnetic_gauge_origin raises ValueError for a gauge origin given without the distributed
+  origin (it was silently ignored); hamiltonian.py calls it whether or not a field is on. test_029: the rule and the
+  Hamiltonian raise for no setting, 'common-origin' and 'GIAO'; the old assertion that the origin is ignored is gone.
+- Mutations 5/5 caught (each fix undone in turn); restored from copies.
+
 ## 2027-01-01 12:14 -- Orbital response branches on the response, raises for GIAOs (branch `analytic-cphf`, commit ec3f47e)
 
 - analytic_base.py `_fill_orbital_response` takes the `OrbitalResponse` in place of the bare `imaginary` flag and
