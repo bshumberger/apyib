@@ -111,7 +111,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       bilinear in P and A; only a phase-space VG APT (mixed P-A derivative) would see it. Add it if one is built.
 - [ ] TO-DO (2026-12-21): user scripts outside the repo that call `compute_RHF_AATs` / `compute_RHF_APTs_VG` or
       `vcd.compute_vcd_from_input(Hessian, APT, I)` need the new calls (`AnalyticTensor`, and `I, J`).
-- [ ] D-F. MP2, CID, CISD onto `AnalyticTensor`.
+- [x] D-F. MP2, CID, CISD onto `AnalyticTensor`. (Marked 2027-01-01 18:16: done, merged in #17.)
 - [x] G. LG APT and the Hessians (measure, then rename or drop). Committed 2026-12-22.
       2026-12-22 measurement (non-canonical, no frozen core, OMP 4 threads, each run its own process; script in the
       job tmp dir `stageG/measure_hessian.py`). Time, numpy-tracked peak, whole-process peak:
@@ -178,14 +178,14 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
 - [ ] TO-DO (2026-12-30): distributed-origin phase-space AAT in `EnergyHessian` (per-atom gauge origin, as the
       finite-difference `distributed_origin=True` does); today only the single gauge origin of
       `compute_magnetic_gauge_origin` is used.
-- [ ] In progress (user, 2026-12-31): readability pass, code written like the derivation (notes' symbols, one visible
+- [x] Done (marked 2027-01-01 18:16; commit 6ba8940, merged in #17): readability pass, code written like the derivation (notes' symbols, one visible
       expression per equation, pseudo-equation comments above it, no references to the user's notes in code). User
       reviews afterwards rather than approving each change. Order: analytic_hessian.py (done, commit 6ba8940; revert
       point a761458) -> CPHF side of analytic_base.py (done 2026-12-31 21:31, commit 6ba8940) -> analytic_tensors.py
       (done 2026-12-31 22:03, commit 6ba8940). Citations of the user's notes/manuscripts: none left in apyib/.
 - [x] Done (2027-01-01 15:29, branch `feat/optional-fields`, commit e68d04d): optional fields
       F_el, F_mag, F_mom (`perturbations.get_field`); test_037. Next: convergence (ConvergenceError,
-      `e_convergence_correlated`, `r_convergence`, defaults from the SCF values), then the shared ERI transform.
+      `e_convergence_correlated`, `t_convergence`, defaults from the SCF values), then the shared ERI transform.
 - [ ] Open (2027-01-01): `config.validate_parameters` is called nowhere in the package, so its required keys and
       defaults are not enforced. Wiring it into `energy()` / `Hamiltonian` would fill the defaults in place; ask.
 - [ ] TO-DO (2027-01-01, own branch after `analytic-cphf` is merged): one AO-to-MO two-electron transform in
@@ -268,7 +268,7 @@ perturbation), 88d84e3 (Gamma sign). Branch not pushed.
       ignored; an `'atomic-orbital'` script silently gets the basis-free Gamma). 2026-12-21: `apyib_input.py` in
       `~/Documents/Projects/phase_space_VCD/initial_hf_testing/` updated to `compute_energy_derivative` (lines
       190-195, 201, 212-213); not yet run.
-- [ ] Stage two (analytic consolidation, general CPHF) still pending.
+- [x] Stage two (analytic consolidation, general CPHF). (Marked 2027-01-01 18:16: done, merged in #17.)
 - [x] 2026-12-21: `compute_displaced_states` energies take the energies' own type: float64 for a real calculation,
       complex128 (imaginary part kept) in a magnetic field or with nuclear momentum. Never forced either way, so a real
       calculation does no complex arithmetic. Whether to raise on a large Im E for RHF/MP2/CI (a sign of a bra-ket
@@ -308,7 +308,7 @@ to ~2e-15 for CISD, and for MP2/CID once the cross terms below are included.
       normalizations; adding the SO determinant route on (H2)2/STO-3G (4 elements per
       method, no core) agrees to <= 9e-14. Separate `X` and `X_SO` solves agree only to
       convergence. Script: job tmp `single_wavefunction.py` (not kept in the repo).
-- [ ] Neither LU caller supports RHF: `AAT.__init__` builds the `up/un/pu/nu`
+- [x] (Marked 2027-01-01 18:16: fixed; `FiniteDifferenceTensor` builds the overlaps for RHF too, for the LU routes.) Was: neither LU caller supports RHF: `AAT.__init__` builds the `up/un/pu/nu`
       overlaps only for non-RHF methods.
 - [x] 2026-12-17: analytic CID/CISD AATs and CID/CISD VG APTs now honor
       `normalization='intermediate'`. The density normalization is `N_density`, so it
@@ -448,7 +448,7 @@ dropped prefactors, wrong swap axes, stale G dressing) were all killed by
 - VG APT LU test bound is 1e-11, set from that measured rounding level (LU vs determinant
   up to 1e-12 for CISD), not 1e-12 as for the AAT.
 - 9 of 9 mutations of the new layers caught.
-- [ ] Stage two (analytic): one routine per method taking the perturbation; fully
+- [x] (Marked 2027-01-01 18:16: done, merged in #17; duplicate of the stage-two entry above.) Stage two (analytic): one routine per method taking the perturbation; fully
       general CPHF (real/imaginary and basis-moving become perturbation properties);
       analytic routines return electronic and nuclear parts separately (the analytic VG
       APTs and LG APTs still add the nuclear term internally, `analytic_apts.py` ~97-105,
