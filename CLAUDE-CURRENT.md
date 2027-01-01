@@ -188,7 +188,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       `e_convergence_correlated`, `t_convergence`, defaults from the SCF values), then the shared ERI transform.
 - [ ] Open (2027-01-01): `config.validate_parameters` is called nowhere in the package, so its required keys and
       defaults are not enforced. Wiring it into `energy()` / `Hamiltonian` would fill the defaults in place; ask.
-- [x] Done (2027-01-01 18:45, branch `refactor/shared-eri-transform`, uncommitted; test_039): names kept, <pq|rs>
+- [x] Done (2027-01-01 18:45, branch `refactor/shared-eri-transform`, commit 5828c94; test_039): names kept, <pq|rs>
       returned, spin rule (p,r),(q,s). Was: TO-DO (2027-01-01, own branch after `analytic-cphf` is merged): one AO-to-MO two-electron transform in
       utils.py. The same four-step transform is written in `AnalyticDerivative._setup_mo_basis` and
       `utils.compute_ERI_MO`, and the (pr|qs) -> <pq|rs> swap is repeated after the call in mp2_wfn.py (spatial and

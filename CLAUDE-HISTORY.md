@@ -2,7 +2,7 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
-## 2027-01-01 18:45 -- One shared AO-to-MO two-electron transform (branch `refactor/shared-eri-transform`, from main, uncommitted)
+## 2027-01-01 18:45 -- One shared AO-to-MO two-electron transform (branch `refactor/shared-eri-transform`, from main, commit 5828c94)
 
 - utils.compute_ERI_MO(ERI_AO, C) is the one AO-to-MO transform and returns <pq|rs> (was (pr|qs), with
   (parameters, wfn, C_list)). The orbitals are passed explicitly: all of them in
