@@ -78,14 +78,23 @@ def compute_magnetic_gauge_origin(parameters):
         parameters['gauge_origin'] when parameters['magnetic_gauge_origin'] is 'distributed-origin' and a gauge origin
         is given; the coordinate origin otherwise.
 
+    Raises
+    ------
+    ValueError
+        If a gauge origin is given without the distributed origin, where it would be ignored.
+
     Notes
     -----
     The one place the rule is written, so the electronic magnetic operator and every nuclear term measured from the
     gauge origin (the nuclear AAT, the nuclear magnetic moment) use the same R_O.
     """
-    if parameters.get('magnetic_gauge_origin') == 'distributed-origin' and parameters.get('gauge_origin') is not None:
-        return np.asarray(parameters['gauge_origin'], dtype=float)
-    return np.zeros(3)
+    if parameters.get('gauge_origin') is None:
+        return np.zeros(3)
+    if parameters.get('magnetic_gauge_origin') != 'distributed-origin':
+        raise ValueError(f"parameters['gauge_origin'] is used only with magnetic_gauge_origin='distributed-origin', "
+                         f"not {parameters.get('magnetic_gauge_origin')!r}; the magnetic field would be measured from "
+                         "the coordinate origin instead.")
+    return np.asarray(parameters['gauge_origin'], dtype=float)
 
 
 def compute_AAT_nuclear_term(geom, Z):
