@@ -2,7 +2,7 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
-## 2027-01-01 16:42 -- Clean Psi4's scratch files before every test (branch `fix/psi4-scratch-files`, from main, uncommitted)
+## 2027-01-01 16:42 -- Clean Psi4's scratch files before every test (branch `fix/psi4-scratch-files`, from main, commit 33683a8)
 
 - CI, macOS Python 3.12 only, since the fix/small-bugs merge: test_035 `test_against_psi4[H2O2-6-31G*]` failed inside
   Psi4's own SCF gradient. Reproduced locally by running test_030 and then that test in one process: PSIO_ERROR 18
