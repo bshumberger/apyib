@@ -125,72 +125,74 @@ class AnalyticTensor(AnalyticDerivative):
         if gauge == 'distributed-origin' and field_key != 'F_mag':
             raise ValueError(f"The {self.perturbation.name} has no gauge origin, so it has no distributed-origin form.")
 
-        m = self._setup_mo_basis()
+        mo_basis_bundle = self._setup_mo_basis()
         geom = np.array(self.H.molecule.geometry().np)
-        Z = np.array([self.H.molecule.Z(atom) for atom in m.atoms])
-        correlated = self._correlated_reference(m, method, normalization)
+        Z = np.array([self.H.molecule.Z(atom) for atom in mo_basis_bundle.atoms])
+        correlated = self._correlated_reference(mo_basis_bundle, method, normalization)
         N = 1 if correlated is None else correlated.N
 
-        kernel_R = self._build_cphf_kernel(m, ORBITAL_RESPONSE['geom'])
-        kernel_F = self._build_cphf_kernel(m, ORBITAL_RESPONSE[field_key])
+        kernel_R = self._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
+        kernel_F = self._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE[field_key])
         if gauge == 'common-origin':
-            field_response = self._field_response(m, kernel_F, orbitals, correlated)
+            field_response = self._field_response(mo_basis_bundle, kernel_F, orbitals, correlated)
 
         # One atom at a time, so the skeleton two-electron derivatives of only one atom are held. In the distributed
         # origin the field response is rebuilt with the origin on this atom, for this atom's rows only.
-        electronic = np.zeros((3 * m.natom, 3))
-        for atom in m.atoms:
+        electronic = np.zeros((3 * mo_basis_bundle.natom, 3))
+        for atom in mo_basis_bundle.atoms:
             if gauge == 'distributed-origin':
-                field_response = self._field_response(m, kernel_F, orbitals, correlated, origin=geom[atom])
+                field_response = self._field_response(mo_basis_bundle, kernel_F, orbitals, correlated,
+                                                      origin=geom[atom])
             U_F, dT1_dF, dT2_dF = field_response
-            skeleton_R = self._skeleton_derivatives(m, 'geom', atom=atom)
-            U_R_atom = self._solve_cphf(m, kernel_R, skeleton_R.F, skeleton_R.S, orbitals)
+            skeleton_R = self._skeleton_derivatives(mo_basis_bundle, 'geom', atom=atom)
+            U_R_atom = self._solve_cphf(mo_basis_bundle, kernel_R, skeleton_R.F, skeleton_R.S, orbitals)
             for alpha in range(3):
                 lambda_alpha = 3 * atom + alpha
                 U_R, half_S = U_R_atom[alpha], skeleton_R.half_S[alpha]
                 if correlated is not None:
-                    df_dR = self._fock_derivative(m, kernel_R, U_R, skeleton_R.F[alpha], skeleton_R.S[alpha])
-                    dERI_dR = self._eri_derivative(m, kernel_R, U_R, skeleton_R.ERI[alpha])
-                    dt1_dR, dt2_dR = self._amplitude_response(m, correlated, df_dR, dERI_dR)
+                    df_dR = self._fock_derivative(mo_basis_bundle, kernel_R, U_R, skeleton_R.F[alpha],
+                                                  skeleton_R.S[alpha])
+                    dERI_dR = self._eri_derivative(mo_basis_bundle, kernel_R, U_R, skeleton_R.ERI[alpha])
+                    dt1_dR, dt2_dR = self._amplitude_response(mo_basis_bundle, correlated, df_dR, dERI_dR)
                     dN_dR = self._normalization_derivative(correlated.t1, dt1_dR, correlated.t2, dt2_dR)
                 for beta in range(3):
-                    element = N**2 * self._reference_overlap(m, U_F[beta], U_R, half_S)
+                    element = N**2 * self._reference_overlap(mo_basis_bundle, U_F[beta], U_R, half_S)
                     if correlated is not None:
                         t1, t2 = correlated.t1, correlated.t2
-                        element += self._doubles_doubles_overlap(m, orbitals, N, t2, U_F[beta], dT2_dF[beta], U_R,
-                                                                 half_S, dt2_dR)
+                        element += self._doubles_doubles_overlap(mo_basis_bundle, orbitals, N, t2, U_F[beta],
+                                                                 dT2_dF[beta], U_R, half_S, dt2_dR)
                         if normalization == 'full':
-                            element += self._doubles_normalization_overlap(m, orbitals, N, dN_dR, t2, U_F[beta],
-                                                                           dT2_dF[beta])
+                            element += self._doubles_normalization_overlap(mo_basis_bundle, orbitals, N, dN_dR, t2,
+                                                                           U_F[beta], dT2_dF[beta])
                         if t1 is not None:
-                            singles = (m, orbitals, N, t1, t2, U_F[beta], dT1_dF[beta], dT2_dF[beta], U_R, half_S,
-                                       dt1_dR, dt2_dR)
+                            singles = (mo_basis_bundle, orbitals, N, t1, t2, U_F[beta], dT1_dF[beta], dT2_dF[beta],
+                                       U_R, half_S, dt1_dR, dt2_dR)
                             element += self._singles_reference_overlap(*singles)
                             element += self._reference_singles_overlap(*singles)
                             element += self._singles_singles_overlap(*singles)
                             element += self._doubles_singles_overlap(*singles)
                             element += self._singles_doubles_overlap(*singles)
                             if normalization == 'full':
-                                element += self._singles_normalization_overlap(m, orbitals, N, dN_dR, t1, t2,
-                                                                               U_F[beta], dT1_dF[beta])
+                                element += self._singles_normalization_overlap(mo_basis_bundle, orbitals, N, dN_dR,
+                                                                               t1, t2, U_F[beta], dT1_dF[beta])
                     electronic[lambda_alpha, beta] = element
         electronic *= self.perturbation.overlap_prefactor
 
         if gauge == 'common-origin':
             nuclear = self.perturbation.compute_nuclear_term(geom, Z)
         else:
-            nuclear = np.zeros((3 * m.natom, 3))
+            nuclear = np.zeros((3 * mo_basis_bundle.natom, 3))
         return electronic, nuclear
 
 
 
-    def _correlated_reference(self, m, method, normalization):
+    def _correlated_reference(self, mo_basis_bundle, method, normalization):
         """Return the unperturbed correlated wavefunction, or None for RHF.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping from _setup_mo_basis.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         method : str
             One of METHODS.
         normalization : {'full', 'intermediate'}
@@ -209,12 +211,12 @@ class AnalyticTensor(AnalyticDerivative):
         elif method == 'CID':
             wfn_CID = ci_wfn(self.parameters, self.wfn)
             E_CID, t2 = wfn_CID.solve_CID()
-            D_pq, D_pqrs = self._ci_densities(m, None, t2)
+            D_pq, D_pqrs = self._ci_densities(mo_basis_bundle, None, t2)
             reference = CorrelatedReference(method, t2, wfn_CID.D_ijab, N=1, energy=E_CID, D_pq=D_pq, D_pqrs=D_pqrs)
         else:
             wfn_CISD = ci_wfn(self.parameters, self.wfn)
             E_CISD, t1, t2 = wfn_CISD.solve_CISD()
-            D_pq, D_pqrs = self._ci_densities(m, t1, t2)
+            D_pq, D_pqrs = self._ci_densities(mo_basis_bundle, t1, t2)
             reference = CorrelatedReference(method, t2, wfn_CISD.D_ijab, N=1, t1=t1, D_ia=wfn_CISD.D_ia,
                                             energy=E_CISD, D_pq=D_pq, D_pqrs=D_pqrs)
         if normalization == 'full':
@@ -226,13 +228,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
 
-    def _field_response(self, m, kernel_F, orbitals, correlated, origin=None):
+    def _field_response(self, mo_basis_bundle, kernel_F, orbitals, correlated, origin=None):
         """Return the orbital response to the field and, for a correlated wavefunction, the doubles response.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping from _setup_mo_basis.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         kernel_F : ndarray
             Orbital Hessian for the field.
         orbitals : {'non-canonical', 'canonical'}
@@ -252,28 +254,28 @@ class AnalyticTensor(AnalyticDerivative):
             dt2/dF_beta for each direction; None for RHF.
         """
         field_key = self.perturbation.field_key
-        skeleton_F = self._skeleton_derivatives(m, field_key, origin=origin)
-        U_F = self._solve_cphf(m, kernel_F, skeleton_F.F, orbitals=orbitals)
+        skeleton_F = self._skeleton_derivatives(mo_basis_bundle, field_key, origin=origin)
+        U_F = self._solve_cphf(mo_basis_bundle, kernel_F, skeleton_F.F, orbitals=orbitals)
         if correlated is None:
             return U_F, None, None
         dT1_dF, dT2_dF = [], []
         for beta in range(3):
-            df_dF = self._fock_derivative(m, kernel_F, U_F[beta], skeleton_F.F[beta])
-            dERI_dF = self._eri_derivative(m, kernel_F, U_F[beta])
-            dt1_dF, dt2_dF = self._amplitude_response(m, correlated, df_dF, dERI_dF)
+            df_dF = self._fock_derivative(mo_basis_bundle, kernel_F, U_F[beta], skeleton_F.F[beta])
+            dERI_dF = self._eri_derivative(mo_basis_bundle, kernel_F, U_F[beta])
+            dt1_dF, dt2_dF = self._amplitude_response(mo_basis_bundle, correlated, df_dF, dERI_dF)
             dT1_dF.append(dt1_dF)
             dT2_dF.append(dt2_dF)
         return U_F, dT1_dF, dT2_dF
 
 
 
-    def _amplitude_response(self, m, correlated, df, dERI):
+    def _amplitude_response(self, mo_basis_bundle, correlated, df, dERI):
         """Return the derivatives of the singles and doubles amplitudes for one perturbation.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         correlated : CorrelatedReference
             Unperturbed correlated wavefunction.
         df : ndarray
@@ -293,7 +295,7 @@ class AnalyticTensor(AnalyticDerivative):
         The doubles driver is d<ab|ij>, not d<ij|ab>: for an imaginary perturbation the two are complex conjugates.
         For a real one they are equal.
         """
-        o_, v_ = m.o_, m.v_
+        o_, v_ = mo_basis_bundle.o_, mo_basis_bundle.v_
         dERI_abij = dERI.swapaxes(0, 2).swapaxes(1, 3)[o_, o_, v_, v_]
         if correlated.method == 'MP2':
             # dt2 = [d<ab|ij> + df_vv t2 - df_oo t2] / D_ijab.
@@ -305,18 +307,18 @@ class AnalyticTensor(AnalyticDerivative):
             dt2 -= oe.contract('kj,ikab->ijab', df[o_, o_], t2)
             return None, dt2 / correlated.D_ijab
         if correlated.method == 'CID':
-            return None, self._cid_amplitude_response(m, correlated, df, dERI, dERI_abij)
-        return self._cisd_amplitude_response(m, correlated, df, dERI, dERI_abij)
+            return None, self._cid_amplitude_response(mo_basis_bundle, correlated, df, dERI, dERI_abij)
+        return self._cisd_amplitude_response(mo_basis_bundle, correlated, df, dERI, dERI_abij)
 
 
 
-    def _cid_amplitude_response(self, m, correlated, df, dERI, dERI_abij):
+    def _cid_amplitude_response(self, mo_basis_bundle, correlated, df, dERI, dERI_abij):
         """Solve the derivative CID equations for dt2.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         correlated : CorrelatedReference
             Unperturbed CID wavefunction.
         df : ndarray
@@ -339,15 +341,15 @@ class AnalyticTensor(AnalyticDerivative):
         denominators D_ijab, with DIIS. The starting guess uses the energy derivative from the CID densities, which
         only sets the starting point.
         """
-        o_, v_, t_ = m.o_, m.v_, m.t_
+        o_, v_, t_ = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.t_
         t2, D_ijab, E_CID = correlated.t2, correlated.D_ijab, correlated.energy
-        ERI, F = m.ERI, m.F
+        ERI, F = mo_basis_bundle.ERI, mo_basis_bundle.F
         ERI_ijab = 2.0 * ERI[o_, o_, v_, v_] - ERI.swapaxes(2, 3)[o_, o_, v_, v_]
         dERI_ijab = 2.0 * dERI[o_, o_, v_, v_] - dERI.swapaxes(2, 3)[o_, o_, v_, v_]
 
         dE = oe.contract('pq,pq->', df[t_, t_], correlated.D_pq) + oe.contract('pqrs,pqrs->', dERI[t_, t_, t_, t_],
                                                                               correlated.D_pqrs)
-        dH_t2 = self._doubles_hamiltonian_product(m, df, dERI, t2)
+        dH_t2 = self._doubles_hamiltonian_product(mo_basis_bundle, df, dERI, t2)
         dt2 = (-dE * t2 + dH_t2) / D_ijab
         dE_proj = oe.contract('ijab,ijab->', t2, dERI_ijab) + oe.contract('ijab,ijab->', dt2, ERI_ijab)
 
@@ -358,7 +360,8 @@ class AnalyticTensor(AnalyticDerivative):
             dE_proj_old = dE_proj
             dt2_old = dt2.copy()
 
-            residual = driver - dE_proj * t2 - E_CID * dt2 + self._doubles_hamiltonian_product(m, F, ERI, dt2)
+            residual = (driver - dE_proj * t2 - E_CID * dt2
+                        + self._doubles_hamiltonian_product(mo_basis_bundle, F, ERI, dt2))
             dt2 = dt2 + residual / D_ijab
 
             if self.parameters['DIIS']:
@@ -385,13 +388,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
 
-    def _cisd_amplitude_response(self, m, correlated, df, dERI, dERI_abij):
+    def _cisd_amplitude_response(self, mo_basis_bundle, correlated, df, dERI, dERI_abij):
         """Solve the derivative CISD equations for dt1 and dt2.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         correlated : CorrelatedReference
             Unperturbed CISD wavefunction.
         df : ndarray
@@ -415,10 +418,10 @@ class AnalyticTensor(AnalyticDerivative):
         together. The starting guess uses the energy derivative from the CISD densities, which only sets the starting
         point.
         """
-        o_, v_, t_ = m.o_, m.v_, m.t_
+        o_, v_, t_ = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.t_
         t1, t2, E_CISD = correlated.t1, correlated.t2, correlated.energy
         D_ia, D_ijab = correlated.D_ia, correlated.D_ijab
-        ERI, F = m.ERI, m.F
+        ERI, F = mo_basis_bundle.ERI, mo_basis_bundle.F
         ERI_ijab = 2.0 * ERI[o_, o_, v_, v_] - ERI.swapaxes(2, 3)[o_, o_, v_, v_]
         dERI_ijab = 2.0 * dERI[o_, o_, v_, v_] - dERI.swapaxes(2, 3)[o_, o_, v_, v_]
 
@@ -429,8 +432,9 @@ class AnalyticTensor(AnalyticDerivative):
         dE = oe.contract('pq,pq->', df[t_, t_], correlated.D_pq) + oe.contract('pqrs,pqrs->', dERI[t_, t_, t_, t_],
                                                                               correlated.D_pqrs)
         # The parts of the residuals that do not depend on dt1 and dt2 are fixed by the perturbation; built once.
-        dH_singles = self._singles_hamiltonian_product(m, df, dERI, t1, t2)
-        dH_doubles = self._singles_doubles_coupling(m, dERI, t1) + self._doubles_hamiltonian_product(m, df, dERI, t2)
+        dH_singles = self._singles_hamiltonian_product(mo_basis_bundle, df, dERI, t1, t2)
+        dH_doubles = (self._singles_doubles_coupling(mo_basis_bundle, dERI, t1)
+                      + self._doubles_hamiltonian_product(mo_basis_bundle, df, dERI, t2))
         dt1 = (-dE * t1 + dH_singles) / D_ia
         dt2 = (-dE * t2 + dH_doubles) / D_ijab
         dE_proj = projected_energy_derivative(dt1, dt2)
@@ -444,10 +448,10 @@ class AnalyticTensor(AnalyticDerivative):
             dt2_old = dt2.copy()
 
             residual_singles = (driver_singles - dE_proj * t1 - E_CISD * dt1
-                                + self._singles_hamiltonian_product(m, F, ERI, dt1, dt2))
+                                + self._singles_hamiltonian_product(mo_basis_bundle, F, ERI, dt1, dt2))
             residual_doubles = (driver_doubles - dE_proj * t2 - E_CISD * dt2
-                                + self._singles_doubles_coupling(m, ERI, dt1)
-                                + self._doubles_hamiltonian_product(m, F, ERI, dt2))
+                                + self._singles_doubles_coupling(mo_basis_bundle, ERI, dt1)
+                                + self._doubles_hamiltonian_product(mo_basis_bundle, F, ERI, dt2))
             dt1 = dt1 + residual_singles / D_ia
             dt2 = dt2 + residual_doubles / D_ijab
 
@@ -479,13 +483,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _singles_hamiltonian_product(m, f, g, c1, c2):
+    def _singles_hamiltonian_product(mo_basis_bundle, f, g, c1, c2):
         """Return the one- and two-electron couplings of c1 and c2 into the singles space.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         f : ndarray
             Fock matrix (or its derivative), MO basis.
         g : ndarray
@@ -498,7 +502,7 @@ class AnalyticTensor(AnalyticDerivative):
         ndarray
             The f and g terms of the CISD singles residual acting on c1 and c2 (the energy term excluded).
         """
-        o_, v_ = m.o_, m.v_
+        o_, v_ = mo_basis_bundle.o_, mo_basis_bundle.v_
         product = -oe.contract('ji,ja->ia', f[o_, o_], c1)
         product += oe.contract('ab,ib->ia', f[v_, v_], c1)
         product += oe.contract('jabi,jb->ia', 2.0 * g[o_, v_, v_, o_] - g.swapaxes(2, 3)[o_, v_, v_, o_], c1)
@@ -510,13 +514,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _singles_doubles_coupling(m, g, c1):
+    def _singles_doubles_coupling(mo_basis_bundle, g, c1):
         """Return the two-electron coupling of singles amplitudes c1 into the doubles space.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         g : ndarray
             Two-electron integrals <pq|rs> (or their derivative), MO basis.
         c1 : ndarray
@@ -526,7 +530,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         ndarray
         """
-        o_, v_ = m.o_, m.v_
+        o_, v_ = mo_basis_bundle.o_, mo_basis_bundle.v_
         coupling = oe.contract('abcj,ic->ijab', g[v_, v_, v_, o_], c1)
         coupling += oe.contract('abic,jc->ijab', g[v_, v_, o_, v_], c1)
         coupling -= oe.contract('kbij,ka->ijab', g[o_, v_, o_, o_], c1)
@@ -536,13 +540,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _doubles_hamiltonian_product(m, f, g, c2):
+    def _doubles_hamiltonian_product(mo_basis_bundle, f, g, c2):
         """Return the one- and two-electron couplings of doubles amplitudes c2 within the doubles space.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         f : ndarray
             Fock matrix (or its derivative), MO basis.
         g : ndarray
@@ -555,7 +559,7 @@ class AnalyticTensor(AnalyticDerivative):
         ndarray
             The f and g terms of the CID doubles residual acting on c2 (the energy term excluded).
         """
-        o_, v_ = m.o_, m.v_
+        o_, v_ = mo_basis_bundle.o_, mo_basis_bundle.v_
         g_ovvo = g[o_, v_, v_, o_]
         g_ovvo_tilde = 2.0 * g_ovvo - g.swapaxes(2, 3)[o_, v_, v_, o_]
         product = oe.contract('ac,ijcb->ijab', f[v_, v_], c2)
@@ -575,13 +579,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _ci_densities(m, t1, t2):
+    def _ci_densities(mo_basis_bundle, t1, t2):
         """Return the CI one- and two-particle densities, fully normalized, over the active orbitals.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         t1 : ndarray or None
             CISD singles amplitudes, intermediate normalization; None for CID.
         t2 : ndarray
@@ -593,7 +597,7 @@ class AnalyticTensor(AnalyticDerivative):
             One- and two-particle densities; contracted with df and dERI they give the CI energy derivative, used
             only as the starting guess of the amplitude responses.
         """
-        o_, v_, t_ = m.o_, m.v_, m.t_
+        o_, v_, t_ = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.t_
         norm_squared = 1 + oe.contract('ijab,ijab->', np.conjugate(t2), 2 * t2 - t2.swapaxes(2, 3))
         if t1 is not None:
             norm_squared += 2 * oe.contract('ia,ia->', np.conjugate(t1), t1)
@@ -602,11 +606,11 @@ class AnalyticTensor(AnalyticDerivative):
         t2_n = t2 * N
         t2_n_tilde = 2 * t2_n - t2_n.swapaxes(2, 3)
 
-        D_pq = np.zeros_like(m.F)
+        D_pq = np.zeros_like(mo_basis_bundle.F)
         D_pq[o_, o_] -= 2 * oe.contract('jkab,ikab->ij', np.conjugate(t2_n_tilde), t2_n)
         D_pq[v_, v_] += 2 * oe.contract('ijac,ijbc->ab', np.conjugate(t2_n_tilde), t2_n)
 
-        D_pqrs = np.zeros_like(m.ERI)
+        D_pqrs = np.zeros_like(mo_basis_bundle.ERI)
         D_pqrs[o_, o_, o_, o_] += oe.contract('klab,ijab->ijkl', np.conjugate(t2_n), t2_n_tilde)
         D_pqrs[v_, v_, v_, v_] += oe.contract('ijab,ijcd->abcd', np.conjugate(t2_n), t2_n_tilde)
         D_pqrs[v_, o_, o_, v_] += 2 * oe.contract('jkac,ikbc->aijb', np.conjugate(t2_n_tilde), t2_n_tilde)
@@ -664,13 +668,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _reference_overlap(m, U_F, U_R, half_S):
+    def _reference_overlap(mo_basis_bundle, U_F, U_R, half_S):
         """Return Im <dPhi/dR|dPhi/dF> for the reference determinant.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         U_F : ndarray
             Orbital response to one field direction.
         U_R : ndarray
@@ -683,19 +687,19 @@ class AnalyticTensor(AnalyticDerivative):
         float
             2 sum_em u^F_em (U^R_em + <m|d e/dR>), the 2 from the two spins.
         """
-        o, v_ = m.o, m.v_
+        o, v_ = mo_basis_bundle.o, mo_basis_bundle.v_
         return 2 * oe.contract('em,em', U_F[v_, o], U_R[v_, o] + half_S[o, v_].T)
 
 
 
     @staticmethod
-    def _doubles_doubles_overlap(m, orbitals, N, t2, U_F, dt2_dF, U_R, half_S, dt2_dR):
+    def _doubles_doubles_overlap(mo_basis_bundle, orbitals, N, t2, U_F, dt2_dF, U_R, half_S, dt2_dR):
         """Return the doubles-doubles contribution to Im <dPsi/dR|dPsi/dF>.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention; selects the term list.
         N : float
@@ -711,7 +715,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         float
         """
-        o_, v_, o = m.o_, m.v_, m.o
+        o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
         t2_tilde = 2 * t2 - t2.swapaxes(2, 3)
         dt2_dR_tilde = 2 * dt2_dR - dt2_dR.swapaxes(2, 3)
         dt2_dF_tilde = 2 * dt2_dF - dt2_dF.swapaxes(2, 3)
@@ -745,13 +749,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _doubles_normalization_overlap(m, orbitals, N, dN_dR, t2, U_F, dt2_dF):
+    def _doubles_normalization_overlap(mo_basis_bundle, orbitals, N, dN_dR, t2, U_F, dt2_dF):
         """Return the full-normalization terms of Im <dPsi/dR|dPsi/dF> from the doubles, N dN/dR <Psi|dPsi/dF>.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention; selects the term list.
         N, dN_dR : float
@@ -765,7 +769,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         float
         """
-        o_, v_ = m.o_, m.v_
+        o_, v_ = mo_basis_bundle.o_, mo_basis_bundle.v_
         t2_tilde = 2 * t2 - t2.swapaxes(2, 3)
         overlap = N * dN_dR * oe.contract('ijab,ijab', t2_tilde, dt2_dF)
         if orbitals == 'canonical':
@@ -776,14 +780,15 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _singles_reference_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+    def _singles_reference_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
+                                   dt2_dR):
         """Return the singles-reference contribution to Im <dPsi/dR|dPsi/dF> (CISD): singles in the nuclear
         derivative, reference in the field derivative.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention; selects the term list.
         N : float
@@ -799,7 +804,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         float
         """
-        o_, v_, o = m.o_, m.v_, m.o
+        o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
         overlap = 0.0
 
         if orbitals == 'canonical':
@@ -817,14 +822,15 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _reference_singles_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+    def _reference_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
+                                   dt2_dR):
         """Return the reference-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD): reference in the nuclear
         derivative, singles in the field derivative.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention; selects the term list.
         N : float
@@ -840,7 +846,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         float
         """
-        o_, v_, o = m.o_, m.v_, m.o
+        o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
         overlap = 0.0
 
         if orbitals == 'canonical':
@@ -857,13 +863,14 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _singles_singles_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+    def _singles_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
+                                 dt2_dR):
         """Return the singles-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD).
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention; selects the term list.
         N : float
@@ -879,7 +886,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         float
         """
-        o_, v_, o = m.o_, m.v_, m.o
+        o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
         overlap = 0.0
 
         if orbitals == 'canonical':
@@ -918,14 +925,15 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _doubles_singles_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+    def _doubles_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
+                                 dt2_dR):
         """Return the doubles-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD): doubles in the nuclear
         derivative, singles in the field derivative.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention; selects the term list.
         N : float
@@ -941,7 +949,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         float
         """
-        o_, v_, o = m.o_, m.v_, m.o
+        o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
         overlap = 0.0
 
         if orbitals == 'canonical':
@@ -979,14 +987,15 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _singles_doubles_overlap(m, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR, dt2_dR):
+    def _singles_doubles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
+                                 dt2_dR):
         """Return the singles-doubles contribution to Im <dPsi/dR|dPsi/dF> (CISD): singles in the nuclear
         derivative, doubles in the field derivative.
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention; selects the term list.
         N : float
@@ -1002,7 +1011,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         float
         """
-        o_, v_, o = m.o_, m.v_, m.o
+        o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
         overlap = 0.0
 
         if orbitals == 'canonical':
@@ -1038,13 +1047,13 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _singles_normalization_overlap(m, orbitals, N, dN_dR, t1, t2, U_F, dt1_dF):
+    def _singles_normalization_overlap(mo_basis_bundle, orbitals, N, dN_dR, t1, t2, U_F, dt1_dF):
         """Return the full-normalization terms of Im <dPsi/dR|dPsi/dF> that involve the singles (CISD).
 
         Parameters
         ----------
-        m : MOBasis
-            MO basis bookkeeping.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention; selects the term list.
         N, dN_dR : float
@@ -1058,7 +1067,7 @@ class AnalyticTensor(AnalyticDerivative):
         -------
         float
         """
-        o_, v_ = m.o_, m.v_
+        o_, v_ = mo_basis_bundle.o_, mo_basis_bundle.v_
         overlap = 0.0
 
         if orbitals == 'canonical':

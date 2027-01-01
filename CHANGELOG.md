@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `EnergyHessian.compute_hessian` takes imaginary perturbations: the momentum Hessian (`MOMENTUM_HESSIAN`) and the
+  phase-space AAT (`PHASE_SPACE_AAT`), nuclear parts included; a real and an imaginary perturbation return the
+  nuclear part, the electronic part vanishing. GIAOs and pairs needing the diamagnetic terms raise.
+
 - `analytic_hessian.EnergyHessian(parameters).compute_hessian(derivative, orbitals)`: analytic RHF second
   derivatives for any real pair of nuclear displacements and electric fields, taking the same
   `EnergyDerivative` as `fin_diff.compute_energy_derivative` (`HESSIAN`, `LENGTH_GAUGE_APT`, or e.g.
@@ -117,6 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collects displaced wavefunctions. Results are bit-for-bit unchanged.
 
 ### Removed
+- `ps_analytic_hessian.py`; the momentum Hessian is `EnergyHessian(parameters).compute_hessian(MOMENTUM_HESSIAN)`.
 - `analytic_hessian.analytic_derivative.compute_RHF_Hessian`, `compute_RHF_Hessian_opt`, and the
   `analytic_apts` module (`compute_RHF_APTs_LG`), replaced by `EnergyHessian`, which uses the faster
   of the two Hessian formulas (about 25% faster, less memory) for every pair.

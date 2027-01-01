@@ -172,12 +172,12 @@ class AnalyticDerivative:
             h=h, ERI=ERI, F=F, mints=mints,
         )
 
-    def _build_cphf_kernel(self, m, response):
+    def _build_cphf_kernel(self, mo_basis_bundle, response):
         """Build the orbital Hessian of a perturbation and invert its virtual-occupied block.
 
         Parameters
         ----------
-        m : types.SimpleNamespace
+        mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
         response : perturbations.OrbitalResponse
             How the perturbation enters the CPHF equations.
@@ -191,9 +191,10 @@ class AnalyticDerivative:
         """
         # A' and A'' depend only on whether the perturbation is imaginary, so each is built once per MO basis and
         # shared by every perturbation of that kind.
-        orbital_hessians = m.__dict__.setdefault('orbital_hessians', {})
+        orbital_hessians = mo_basis_bundle.__dict__.setdefault('orbital_hessians', {})
         if response.imaginary not in orbital_hessians:
-            no, nv, o, v, ERI, F = m.no, m.nv, m.o, m.v, m.ERI, m.F
+            no, nv, o, v = mo_basis_bundle.no, mo_basis_bundle.nv, mo_basis_bundle.o, mo_basis_bundle.v
+            ERI, F = mo_basis_bundle.ERI, mo_basis_bundle.F
             # The U* coupling enters with U* = +U (real) or -U (imaginary); see OrbitalResponse.
             coupling_sign = -1 if response.imaginary else +1
             J_K = 2 * ERI - ERI.swapaxes(2, 3)
@@ -206,12 +207,13 @@ class AnalyticDerivative:
         A, G = orbital_hessians[response.imaginary]
         return SimpleNamespace(response=response, A=A, G=G)
 
-    def _solve_cphf(self, m, kernel, F_alpha_all, S_alpha_all=None, orbitals='non-canonical', num_processes=1):
+    def _solve_cphf(self, mo_basis_bundle, kernel, F_alpha_all, S_alpha_all=None, orbitals='non-canonical',
+                    num_processes=1):
         """Solve the CPHF equations for any number of directions of one perturbation.
 
         Parameters
         ----------
-        m : types.SimpleNamespace
+        mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
         kernel : types.SimpleNamespace
             From _build_cphf_kernel; its response decides the real or imaginary form.
@@ -245,10 +247,11 @@ class AnalyticDerivative:
         if response.imaginary and response.basis_dependent:
             raise NotImplementedError(f"CPHF for an imaginary basis-dependent perturbation ({response.name} with "
                                       "field-dependent orbitals) needs its overlap terms derived first.")
-        if np.iscomplexobj(m.C):
+        if np.iscomplexobj(mo_basis_bundle.C):
             raise ValueError("The CPHF solver assumes real reference orbitals.")
 
-        no, nv, o, v, F = m.no, m.nv, m.o, m.v, m.F
+        no, nv, o, v = mo_basis_bundle.no, mo_basis_bundle.nv, mo_basis_bundle.o, mo_basis_bundle.v
+        F = mo_basis_bundle.F
         A, G = kernel.A, kernel.G
         F_alpha_all = np.asarray(F_alpha_all)
         S_alpha_all = None if S_alpha_all is None else np.asarray(S_alpha_all)
@@ -263,23 +266,25 @@ class AnalyticDerivative:
 
         solve_dependent_pairs = self.parameters.get('freeze_core', False) is True or orbitals == 'canonical'
         if solve_dependent_pairs:
-            self._check_dependent_pair_gaps(m, orbitals)
+            self._check_dependent_pair_gaps(mo_basis_bundle, orbitals)
         D_oo = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1, 1)) + np.eye(no)
         D_vv = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1, 1)) + np.eye(nv)
-        jobs = [(U_vo_all[:, :, k], A, F, D_oo, D_vv, no, nv, o, v, m.f_, m.o_, m.v_, response.imaginary,
-                 F_alpha_all[k], None if S_alpha_all is None else S_alpha_all[k], solve_dependent_pairs, orbitals)
+        frozen, active_occupied, active_virtual = mo_basis_bundle.f_, mo_basis_bundle.o_, mo_basis_bundle.v_
+        jobs = [(U_vo_all[:, :, k], A, F, D_oo, D_vv, no, nv, o, v, frozen, active_occupied, active_virtual,
+                 response.imaginary, F_alpha_all[k], None if S_alpha_all is None else S_alpha_all[k],
+                 solve_dependent_pairs, orbitals)
                 for k in range(npert)]
         if num_processes > 1:
             with mp.get_context('spawn').Pool(processes=num_processes) as pool:
                 return pool.starmap(_fill_orbital_response, jobs)
         return [_fill_orbital_response(*job) for job in jobs]
 
-    def _check_dependent_pair_gaps(self, m, orbitals):
+    def _check_dependent_pair_gaps(self, mo_basis_bundle, orbitals):
         """Raise if a dependent pair kept in the orbital response is (nearly) degenerate.
 
         Parameters
         ----------
-        m : types.SimpleNamespace
+        mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
         orbitals : {'non-canonical', 'canonical'}
             Canonical orbitals keep every occupied-occupied and virtual-virtual pair; non-canonical orbitals keep only
@@ -291,10 +296,10 @@ class AnalyticDerivative:
             If a kept pair is closer in energy than DEGENERACY_THRESHOLD: its response is undefined for an exact
             degeneracy and, near one, too large for the rounding in the second derivatives to cancel.
         """
-        block = np.zeros(m.nbf, dtype=int)
-        for label, orbital_block in enumerate((m.f_, m.o_, m.v_)):
+        block = np.zeros(mo_basis_bundle.nbf, dtype=int)
+        for label, orbital_block in enumerate((mo_basis_bundle.f_, mo_basis_bundle.o_, mo_basis_bundle.v_)):
             block[orbital_block] = label
-        for space, name in ((m.o, 'occupied'), (m.v, 'virtual')):
+        for space, name in ((mo_basis_bundle.o, 'occupied'), (mo_basis_bundle.v, 'virtual')):
             eps, labels = self.wfn.eps[space], block[space]
             kept = ~np.eye(len(eps), dtype=bool)
             if orbitals == 'non-canonical':
@@ -305,12 +310,12 @@ class AnalyticDerivative:
                                  f"degeneracy threshold {DEGENERACY_THRESHOLD:.0e}: their {orbitals} response is not "
                                  "defined. Use orbitals='non-canonical'.")
 
-    def _skeleton_derivatives(self, m, key, atom=None, origin=None):
+    def _skeleton_derivatives(self, mo_basis_bundle, key, atom=None, origin=None):
         """Derivatives of the Hamiltonian with the MO coefficients held fixed, for the three directions of a perturbation.
 
         Parameters
         ----------
-        m : types.SimpleNamespace
+        mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
         key : str
             A key of perturbations.ORBITAL_RESPONSE.
@@ -340,18 +345,19 @@ class AnalyticDerivative:
             raise ValueError(f"The {response.name} {'needs' if atom is None else 'takes no'} atom.")
         if origin is not None and key != 'F_mag':
             raise ValueError(f"A gauge origin applies only to the magnetic field, not the {response.name}.")
-        C, o = m.C, m.o
+        C, o = mo_basis_bundle.C, mo_basis_bundle.o
 
         def to_mo(X):
             return oe.contract('mp,mn,nq->pq', C, X, C)
 
         skeleton = SimpleNamespace(response=response, h=None, S=None, ERI=None, half_S=None)
         if key == 'geom':
-            T = m.mints.mo_oei_deriv1('KINETIC', atom, m.C_p4, m.C_p4)
-            V = m.mints.mo_oei_deriv1('POTENTIAL', atom, m.C_p4, m.C_p4)
-            S = m.mints.mo_oei_deriv1('OVERLAP', atom, m.C_p4, m.C_p4)
-            ERI = m.mints.mo_tei_deriv1(atom, m.C_p4, m.C_p4, m.C_p4, m.C_p4)
-            half_S = m.mints.mo_overlap_half_deriv1('LEFT', atom, m.C_p4, m.C_p4)
+            mints, C_p4 = mo_basis_bundle.mints, mo_basis_bundle.C_p4
+            T = mints.mo_oei_deriv1('KINETIC', atom, C_p4, C_p4)
+            V = mints.mo_oei_deriv1('POTENTIAL', atom, C_p4, C_p4)
+            S = mints.mo_oei_deriv1('OVERLAP', atom, C_p4, C_p4)
+            ERI = mints.mo_tei_deriv1(atom, C_p4, C_p4, C_p4, C_p4)
+            half_S = mints.mo_overlap_half_deriv1('LEFT', atom, C_p4, C_p4)
             skeleton.h = np.array([T[a].np + V[a].np for a in range(3)])
             skeleton.S = np.array([S[a].np for a in range(3)])
             skeleton.ERI = [ERI[a].np.swapaxes(1, 2) for a in range(3)]  # (pr|qs) -> <pq|rs>
@@ -360,17 +366,17 @@ class AnalyticDerivative:
             skeleton.F = np.array([skeleton.h[a] + oe.contract('piqi->pq', 2 * g[:, o, :, o] - g.swapaxes(2, 3)[:, o, :, o])
                                    for a, g in enumerate(skeleton.ERI)])
         elif key == 'F_el':
-            dipole = m.mints.ao_dipole()
+            dipole = mo_basis_bundle.mints.ao_dipole()
             skeleton.F = np.array([to_mo(-dipole[a].np) for a in range(3)])
         elif key == 'F_mag':
             R_O = np.zeros(3) if origin is None else np.asarray(origin, dtype=float)
-            L = m.mints.ao_angular_momentum()
-            nabla = m.mints.ao_nabla()
+            L = mo_basis_bundle.mints.ao_angular_momentum()
+            nabla = mo_basis_bundle.mints.ao_nabla()
             skeleton.F = np.array([to_mo(0.5 * (L[b].np + sum(LEVI_CIVITA[b, g, d] * R_O[g] * nabla[d].np
                                                             for g in range(3) for d in range(3))))
                                    for b in range(3)])
         elif key == 'F_mom':
-            nabla = m.mints.ao_nabla()
+            nabla = mo_basis_bundle.mints.ao_nabla()
             skeleton.F = np.array([to_mo(-nabla[a].np) for a in range(3)])
         elif key == 'P_nuc':
             # Gamma at P = 0; built once, since the grid is the expensive part.
@@ -381,12 +387,12 @@ class AnalyticDerivative:
             skeleton.F = np.array([to_mo(-coupling.Gamma[atom, a] / coupling.masses[atom]) for a in range(3)])
         return skeleton
 
-    def _fock_derivative(self, m, kernel, U, F_alpha, S_alpha=None):
+    def _fock_derivative(self, mo_basis_bundle, kernel, U, F_alpha, S_alpha=None):
         """Total derivative of the MO Fock matrix along one direction, from its CPHF response.
 
         Parameters
         ----------
-        m : types.SimpleNamespace
+        mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
         kernel : types.SimpleNamespace
             From _build_cphf_kernel, for the perturbation U responds to.
@@ -412,10 +418,10 @@ class AnalyticDerivative:
         if kernel.response.basis_dependent != (S_alpha is not None):
             raise ValueError(f"The {kernel.response.name} is {'' if kernel.response.basis_dependent else 'not '}basis "
                              f"dependent, so S_alpha must {'' if kernel.response.basis_dependent else 'not '}be given.")
-        o, v, A, eps = m.o, m.v, kernel.A, self.wfn.eps
+        o, v, A, eps = mo_basis_bundle.o, mo_basis_bundle.v, kernel.A, self.wfn.eps
         # U* = +U (real) or -U (imaginary).
         conjugate_sign = -1 if kernel.response.imaginary else +1
-        dF = np.zeros((m.nbf, m.nbf), dtype=np.result_type(U, F_alpha))
+        dF = np.zeros((mo_basis_bundle.nbf, mo_basis_bundle.nbf), dtype=np.result_type(U, F_alpha))
         for block, A_block in ((o, A.swapaxes(1, 2)[o, v, o, o]), (v, A.swapaxes(1, 2)[v, v, v, o])):
             dF[block, block] = (F_alpha[block, block]
                                 + U[block, block] * eps[block].reshape(-1, 1)
@@ -426,12 +432,12 @@ class AnalyticDerivative:
             dF[v, v] -= 0.5 * oe.contract('mn,ambn->ab', S_alpha[o, o], A.swapaxes(1, 2)[v, o, v, o])
         return dF
 
-    def _eri_derivative(self, m, kernel, U, ERI_alpha=None):
+    def _eri_derivative(self, mo_basis_bundle, kernel, U, ERI_alpha=None):
         """Total derivative of the MO two-electron integrals <pq|rs> along one direction.
 
         Parameters
         ----------
-        m : types.SimpleNamespace
+        mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
         kernel : types.SimpleNamespace
             From _build_cphf_kernel, for the perturbation U responds to.
@@ -453,7 +459,7 @@ class AnalyticDerivative:
         if kernel.response.basis_dependent != (ERI_alpha is not None):
             raise ValueError(f"The {kernel.response.name} is {'' if kernel.response.basis_dependent else 'not '}basis "
                              f"dependent, so ERI_alpha must {'' if kernel.response.basis_dependent else 'not '}be given.")
-        ERI = m.ERI
+        ERI = mo_basis_bundle.ERI
         conjugate_sign = -1 if kernel.response.imaginary else +1
         dERI = (conjugate_sign * (oe.contract('tp,tqrs->pqrs', U, ERI) + oe.contract('tq,ptrs->pqrs', U, ERI))
                 + oe.contract('tr,pqts->pqrs', U, ERI) + oe.contract('ts,pqrt->pqrs', U, ERI))

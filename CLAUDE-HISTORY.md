@@ -2,6 +2,27 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2026-12-30 20:04 -- Stage H: imaginary and mixed pairs in EnergyHessian (branch `analytic-cphf`, uncommitted)
+
+- `analytic_hessian.py`: every perturbation of `ORBITAL_RESPONSE` accepted. The element formula moved into
+  `_second_derivative_element` (general_hessian_theory.tex eq:d2E_real / eq:d2E_imaginary); an imaginary pair uses
+  J = <pq|ji> - <pj|qi> (comment fixed: the code always computed <pj|qi>). A real and an imaginary perturbation return
+  the nuclear part only (eq:d2E_real_imaginary). `OMITTED_SKELETON_PAIRS` raises for H,H; A,A; H,A; P,A; GIAO raises.
+  `_first_order_response` makes P_nuc per atom and passes the gauge origin for F_mag. `_nuclear_second_derivative`
+  adds P,P (1/M) and P,H (-Z/(2M) eps (R - R_O)), zero for every other pair.
+- Removed `ps_analytic_hessian.py` (user decision) and its import; test_030 `test_momentum_Hessian` compares with
+  `EnergyHessian`.
+- test_034: element formula against eq:d2E_general in complex arithmetic (real and GIAO-like imaginary), phase-space
+  AAT and momentum Hessian against finite difference (including a large-step check of the electronic part and a
+  shifted gauge origin), orbital choice and frozen core, nuclear terms by hand, the real-imaginary pairs being zero
+  and their electronic terms cancelling with the code's own responses, the raises. Mutations 11/11 caught (the gauge
+  origin one after the shifted-origin test was added).
+- 2026-12-31: the MO-basis bundle `m` renamed `mo_basis_bundle` in analytic_base, analytic_hessian, analytic_tensors,
+  test_032 and test_034 (user); docstrings giving its type as the nonexistent `MOBasis` now say
+  `types.SimpleNamespace`. Analytic tests 014/018-022/024-026/032-034: 207 passed. eta in `_second_derivative_element`
+  written as in the notes, eta_ii = 2 sum_p (U^x_ip U^y_ip - S^x_ip S^y_ip), in place of the full occupied matrix
+  whose off-diagonal was unused (user); test_034 passes, mutations 6/6 caught.
+
 ## 2026-12-22 14:41 -- Stage G: EnergyHessian (branch `analytic-cphf`)
 
 - `analytic_hessian.py` rewritten: `EnergyHessian(AnalyticDerivative).compute_hessian(derivative, orbitals)` takes an

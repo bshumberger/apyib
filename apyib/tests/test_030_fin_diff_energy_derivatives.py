@@ -136,11 +136,11 @@ ps_DO_AAT_ref = np.array(
 
 
 def test_momentum_Hessian():
-    # Independent reference: the analytic phase-space momentum Hessian (ps_analytic_hessian). They agree to the
-    # finite-difference noise floor (~2.5e-7; measured 1.3e-7 on 2026-12-18).
+    # Independent reference: the analytic momentum Hessian (EnergyHessian). They agree to the finite-difference noise
+    # floor (~2.5e-7; measured 1.3e-7 on 2026-12-30).
     W = compute_energy_derivative(_phase_space_parameters('common-origin'), MOMENTUM_HESSIAN, (0.001, 0.001))
-    W_analytic = apyib.ps_analytic_hessian.analytic_derivative(
-        _phase_space_parameters('common-origin')).compute_RHF_momentum_Hessian()
+    W_analytic = apyib.analytic_hessian.EnergyHessian(
+        _phase_space_parameters('common-origin')).compute_hessian(MOMENTUM_HESSIAN)
     assert np.max(np.abs(W_analytic)) > 1e-4
     assert np.max(np.abs(W - W_analytic)) < 1e-6
     assert np.max(np.abs(W - momentum_Hessian_ref)) < 1e-6

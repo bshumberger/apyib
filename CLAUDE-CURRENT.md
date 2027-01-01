@@ -144,8 +144,59 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       and Lambda too) separate from the HF ones. Today every solver reuses `e_convergence` and `d_convergence`, which
       were set for the SCF. Needs new parameter keys (names and defaults to be decided with the user) in
       `config.validate_parameters`.
-- [ ] H. Phase space: momentum Hessian onto the shared solver; analytic phase-space AAT d2E/dP dB (derive in the
+- [x] H. Phase space: momentum Hessian onto the shared solver; analytic phase-space AAT d2E/dP dB (derive in the
       notes first; check against the finite-difference phase-space AAT in test_030).
+      2026-12-30 20:04: done, uncommitted. `EnergyHessian` takes every pair: two real or two imaginary perturbations
+      share `_second_derivative_element` (only the coupling J differs), a real and an imaginary one return the
+      nuclear part. Phase-space AAT matches finite difference to 1.5e-8 (also from a shifted gauge origin); the
+      momentum Hessian's electronic part matches a large-step (0.2) finite difference to 2.7e-12 against 1.9e-7, so
+      finding (1) below no longer holds. `ps_analytic_hessian.py` removed (user, 2026-12-30); test_030 compares with
+      `EnergyHessian`. Zeta-tilde question settled: built without it, agreement with finite difference confirms it.
+      2026-12-22 16:05: derivation in red in `~/Documents/Notes/general_hessian/general_hessian_theory.tex`, subsection
+      "Generalized RHF Energy Second Derivatives" (restored 2026-12-23 13:41 after a brief removal), awaiting review; 2026-12-23 15:12 rewritten in the Lagrangian style (no second-order response;
+      general form also covers non-canonical reference orbitals). No code yet.
+      Phase-space notes (`~/Documents/Notes/phase_space_vcd/theory_hf.tex`) cover the momentum Hessian but not the
+      phase-space AAT: missing B in the Hamiltonian, the nuclear -m^n.B term (Duston Eq. 49), the -d2E/dPdB sign and
+      +M/2 conversion, and the basis-free Gamma definition (section stops mid-sentence ~line 410). Checks in `verify/` there.
+      Findings for the code: (1) the momentum Hessian's electronic part is ~1/M^2 (~3e-7), below the finite-difference
+      noise, so test it against the old ps_analytic_hessian (new form agrees to 3e-11), not finite difference alone;
+      the phase-space AAT (~1/M) is checked by finite difference (1.5e-8). (2) The old routine's Zeta-tilde (Gamma^2)
+      term is not in the Hamiltonian (integrals.py says so) and changes nothing measurable here (3e-11). (3) A real
+      and an imaginary perturbation give zero electronic second derivative, term by term.
+- [ ] TO-DO (2026-12-30): standard GIAOs in `EnergyHessian`. In place: the element formula keeps the overlap and
+      two-electron terms in the imaginary form (eq:d2E_imaginary, checked with random GIAO-like arrays in test_034).
+      Missing: an integral source (Psi4 has none), the CPHF Im B right-hand side with skeleton terms (notes 1.1.2),
+      lifting the `_solve_cphf` raise for imaginary basis-dependent perturbations, the real skeleton second
+      derivatives for H,H in `_skeleton_second_derivatives`, and the `magnetic_gauge_origin == 'GIAO'` raise.
+- [ ] TO-DO (2026-12-30): H,H; A,A; H,A second derivatives (magnetizability and relatives) need the diamagnetic
+      terms in hamiltonian.py first; P,A needs the coupling of Gamma to the vector potential derived.
+      `OMITTED_SKELETON_PAIRS` raises until then.
+- [ ] TO-DO (2026-12-30): distributed-origin phase-space AAT in `EnergyHessian` (per-atom gauge origin, as the
+      finite-difference `distributed_origin=True` does); today only the single gauge origin of
+      `compute_magnetic_gauge_origin` is used.
+- [ ] TO-DO (user, 2026-12-31): asymmetric (one-response) form of the energy second derivative, so a mixed pair solves
+      CPHF for one perturbation only (the APT and phase-space AAT now also solve the 3N nuclear/momentum responses).
+      Derive in `~/Documents/Notes/general_hessian/general_hessian_theory.tex` first. Start from Eq. 51
+      (eq:d2L_four); differentiate the stationarity condition dL/dC = 0 (solution Eq. 39, origin of Eq. 19
+      eq:cphf_general) with respect to beta and contract with dC/d alpha; with the bracket of Eq. 49
+      (dC/d alpha . d2L/dC d eps_ji = -d2L/d eps_ji d alpha, since dS/d alpha = 0) the sketch gives
+      d2E/d alpha d beta = d2L/d alpha d beta + d2L/dC d alpha . dC/d beta + sum_ij d2L/d eps_ji d alpha . d eps_ji/d beta,
+      with d2L/d eps_ji d alpha = -2 S^alpha_ij. Not yet worked in the notes' style or checked numerically. Then
+      substitute Eqs. 52 and 54 for the RHF form (parallel to Eq. 63) and its real/imaginary specializations.
+      Keep the symmetric form too: it is quadratic rather than linear in CPHF error, exactly symmetric for x = y,
+      and gives the transpose check. Related saving: caching U^R across the Hessian, APT and AAT calls in a VCD run.
+- [ ] TO-DO (user, 2026-12-31): `_setup_mo_basis` (`analytic_base.py:119`) repeats `utils.compute_ERI_MO` (same four
+      contractions, plus the swap to <pq|rs> that callers of the utils version do themselves) and builds the Fock matrix
+      that `utils.compute_F_MO` builds. They differ only under frozen core: the utils versions keep the active
+      orbitals and fold the core into h (returning E_fc); the analytic code needs every orbital. User's proposal: raise
+      on `freeze_core=True` for any RHF method (frozen core has no meaning for RHF), so the matrices are full size there,
+      then reuse the utils functions. Points to settle first: (1) the analytic MP2, CID and CISD tensors also call
+      `_setup_mo_basis` with frozen core on, and their CPHF still needs all orbitals (frozen core changes which
+      dependent pairs are solved, `analytic_base.py:264`), so the utils functions need a full-orbital option or the
+      base keeps its own transform for that case; (2) RHF tests that run frozen core on and expect no change (test_034
+      frozen-core tests, test_032 frozen core on/off, the RHF cases of test_011/012/033) become raise tests.
+- [ ] Noted 2026-12-30, not fixed: `hf_wfn.py:88` tests `parameters.get('P_nuc') != None`, which raises for a numpy
+      array; a list works.
 - [ ] Later (needs GIAO integrals): derive the extra tensor terms for field-dependent orbitals. The CPHF side is already
       in the notes (skeleton terms kept in eq:cphf_general); the tensor side is not.
 
