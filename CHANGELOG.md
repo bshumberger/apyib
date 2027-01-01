@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The fields `F_el`, `F_mag` and `F_mom` are optional, like `P_nuc`: a field left out of the parameters, or
+  set to None, is no field. `perturbations.get_field` reads one as a vector.
 - `analytic_gradient.EnergyGradient(parameters).compute_gradient(derivative)`: analytic RHF energy first derivatives,
   the nuclear gradient (`NUCLEAR_GRADIENT`) and the dipole moment (new `DIPOLE_MOMENT`), nuclear parts included;
   imaginary perturbations return their nuclear part, zero at zero field and momentum.

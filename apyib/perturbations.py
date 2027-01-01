@@ -19,6 +19,41 @@ PERTURBED_PARAMETERS = {'geom': 'nuclear position',
                         'P_nuc': 'nuclear momentum'}
 PER_ATOM_PARAMETERS = frozenset({'geom', 'P_nuc'})
 
+# The uniform fields, each a vector of three components. Like the nuclear momentum, each is optional: a field left
+# out of the parameters, or set to None, is no field.
+FIELD_PARAMETERS = ('F_el', 'F_mag', 'F_mom')
+
+
+def get_field(parameters, key):
+    """Return a field of the calculation as a vector, zero when it is not given.
+
+    Parameters
+    ----------
+    parameters : dict
+        Calculation parameters.
+    key : str
+        One of FIELD_PARAMETERS: 'F_el' (electric field), 'F_mag' (magnetic field), 'F_mom' (vector potential).
+
+    Returns
+    -------
+    ndarray, shape (3,)
+        The field in atomic units; zeros when the key is absent or None.
+
+    Raises
+    ------
+    ValueError
+        If key is not a field, or the field does not have three components.
+    """
+    if key not in FIELD_PARAMETERS:
+        raise ValueError(f"'{key}' is not a field; the fields are {FIELD_PARAMETERS}.")
+    value = parameters.get(key)
+    if value is None:
+        return np.zeros(3)
+    field = np.asarray(value, dtype=float)
+    if field.shape != (3,):
+        raise ValueError(f"The {PERTURBED_PARAMETERS[key]} '{key}' must have three components, not shape {field.shape}.")
+    return field
+
 
 @dataclass(frozen=True)
 class OrbitalResponse:
