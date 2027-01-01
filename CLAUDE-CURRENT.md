@@ -135,13 +135,16 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       is the default. `_solve_cphf` raises when a kept dependent pair is closer than DEGENERACY_THRESHOLD = 1e-5 E_h
       (rounding ~ machine epsilon / gap^2, ~1e-6 there; NH3 1.6e-7 below, H2O2 lone pairs 1.6e-4 above). This also
       reaches the canonical AATs and VG APTs: test_022's canonical NH3 LG and VG tests now check the raise.
-- [ ] TO-DO (user, 2026-12-22 15:36): stop, rather than continue, when a convergence criterion is not met. Today every
+- [x] Done (2027-01-01 15:47, branch `feat/convergence`, uncommitted; test_038): every solver raises
+      `utils.ConvergenceError` at max_iterations when not converged. Was: stop, rather than continue, when a convergence criterion is not met. Today every
       iterative solver runs on after max_iterations: the SCF issues a RuntimeWarning (`hf_wfn.py:151`); CID, CISD and
       CCSD issue warnings (`ci_wfn.py` 138/273/399/557, `cc_wfn.py:203`); the analytic CID and CISD amplitude responses
       only print "Not converged." (`analytic_tensors.py` 380, 474). Each should raise at that point. Noticed while
       reading: the CISD and CCSD failure checks test rms_t2 but not rms_t1 (`ci_wfn.py` 400/558, `cc_wfn.py:204`),
       although their convergence test uses both.
-- [ ] TO-DO (user, 2026-12-22 15:36): convergence criteria for the correlated methods (CISD, CCSD; likely CID, MP2 amplitudes
+- [x] Done (2027-01-01 15:47, branch `feat/convergence`, uncommitted; test_038): `e_convergence_correlated` and
+      `t_convergence` (user's name; the norm of the amplitude change between iterations, not the residual), defaulting
+      to e_convergence / d_convergence. Was: convergence criteria for the correlated methods (CISD, CCSD; likely CID, MP2 amplitudes
       and Lambda too) separate from the HF ones. Today every solver reuses `e_convergence` and `d_convergence`, which
       were set for the SCF. Needs new parameter keys (names and defaults to be decided with the user) in
       `config.validate_parameters`.

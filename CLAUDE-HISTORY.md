@@ -2,6 +2,27 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2027-01-01 15:47 -- Convergence criteria (branch `feat/convergence`, from `feat/optional-fields`, uncommitted)
+
+- utils.py: `ConvergenceError(RuntimeError)` (solver, iterations, last change and threshold of each tested quantity;
+  the message marks the criteria not met) and `get_correlated_convergence(parameters)`, returning
+  `e_convergence_correlated` and `t_convergence`, each defaulting to e_convergence / d_convergence.
+- Every iterative solver raises ConvergenceError at max_iterations when not converged, with one `converged` test
+  shared by the stop and the raise: the SCF (was a RuntimeWarning), CID and CISD (spatial and SO), CCSD and its Lambda
+  (were warnings), the analytic CID and CISD amplitude responses (only printed "Not converged."). The old failure
+  checks of CISD, CCSD and Lambda tested t2 (l2) but not t1 (l1); one shared test makes that impossible.
+- The correlated solvers and analytic responses use the correlated thresholds; the SCF keeps e/d_convergence.
+  `t_convergence` is named for what is measured, the norm of the amplitude change between iterations (the user chose
+  it over `r_convergence`, since the solvers do not test the residual).
+- The changes are true norms, np.linalg.norm(t_old - t) = sqrt(sum |d|^2). Before, sqrt(sum d^2) without the absolute
+  value: the same for real amplitudes, complex (parts able to cancel) in a magnetic field. `rms_*` renamed `norm_delta_*`
+  (they were never root-mean-squares); the SCF's density change likewise (`norm_delta_D`).
+- config.py: the two keys as optional, default None.
+- test_038_convergence.py: 15 tests. Unreachable thresholds are exactly 0 (a change can reach exactly zero in floating
+  point, as the CID energy change does). No natural run has t2 converged with t1 not (H2O CISD: t1 change / t2
+  change stays near 0.7), so the missed-singles case is covered by the shared test and the reported t1.
+  Mutations 12/12 caught; restored from copies.
+
 ## 2027-01-01 15:29 -- Optional fields (branch `feat/optional-fields`, from `fix/small-bugs`, commit e68d04d)
 
 - The fields F_el, F_mag, F_mom are optional, like P_nuc: left out, or None, is no field. New

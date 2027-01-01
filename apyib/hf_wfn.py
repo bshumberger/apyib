@@ -1,11 +1,10 @@
 """Contains the Hartree-Fock wavefunction object."""
 
-import warnings
 import psi4
 import numpy as np
 import scipy.linalg as la
 import opt_einsum as oe
-from apyib.utils import solve_general_DIIS
+from apyib.utils import ConvergenceError, solve_general_DIIS
 
 class hf_wfn(object):
     """
@@ -134,28 +133,18 @@ class hf_wfn(object):
             # Compute the energy convergence.
             delta_E = E_SCF - E_old
     
-            # Compute convergence data.
-            rms_D2 = 0
-            for mu in range(self.nbf):
-                for nu in range(self.nbf):
-                    rms_D2 += (D_old[mu, nu] - D[mu, nu])**2
-            rms_D = np.sqrt(rms_D2)
+            # Compute convergence data: the norm of the density change, sqrt(sum |D_old - D|^2).
+            norm_delta_D = np.linalg.norm(D_old - D)
 
             if print_level > 0:
-                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (i, E_SCF.real, E_SCF.imag, E_tot, delta_E.real, delta_E.imag, rms_D.real, rms_D.imag))
+                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (i, E_SCF.real, E_SCF.imag, E_tot, delta_E.real, delta_E.imag, norm_delta_D.real, norm_delta_D.imag))
     
-            if i > 1:
-                if abs(delta_E) < parameters['e_convergence'] and rms_D < parameters['d_convergence']:
-                    #print("Convergence criteria met.")
-                    break
-            if i == parameters['max_iterations']:
-                if abs(delta_E) > parameters['e_convergence'] or rms_D > parameters['d_convergence']:
-                    warnings.warn(
-                        f"SCF did not converge in {parameters['max_iterations']} iterations. "
-                        f"|ΔE| = {abs(delta_E):.2e}, RMS(D) = {float(rms_D.real):.2e}",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
+            converged = abs(delta_E) < parameters['e_convergence'] and norm_delta_D < parameters['d_convergence']
+            if i > 1 and converged:
+                break
+            if i == parameters['max_iterations'] and not converged:
+                raise ConvergenceError('SCF', i, {'E': abs(delta_E), 'D': norm_delta_D},
+                                       {'E': parameters['e_convergence'], 'D': parameters['d_convergence']})
     
             i += 1
 

@@ -1,6 +1,5 @@
 """Contains the coupled cluster (CC) wavefunction object."""
 
-import warnings
 import psi4
 import numpy as np
 import scipy.linalg as la
@@ -14,6 +13,7 @@ from apyib.utils import compute_ERI_MO
 from apyib.utils import compute_F_SO
 from apyib.utils import compute_ERI_SO
 from apyib.utils import solve_general_DIIS
+from apyib.utils import ConvergenceError, get_correlated_convergence
 
 np.set_printoptions(precision=10, linewidth=200, threshold=200, suppress=True)
 class cc_wfn(object):
@@ -146,6 +146,7 @@ class cc_wfn(object):
 
         # Start iterative procedure.
         iteration = 1
+        e_convergence, t_convergence = get_correlated_convergence(self.parameters)
         while iteration <= self.parameters['max_iterations']:
             E_CCSD_old = E_CCSD
             t1_old = t1.copy()
@@ -186,28 +187,20 @@ class cc_wfn(object):
             E_tot = self.wfn.E_SCF + E_CCSD + self.H.E_nuc
 
             # Compute convergence data.
-            rms_t1 = oe.contract('ia,ia->', t1_old - t1, t1_old - t1)
-            rms_t1 = np.sqrt(rms_t1)
+            norm_delta_t1 = np.linalg.norm(t1_old - t1)
 
-            rms_t2 = oe.contract('ijab,ijab->', t2_old - t2, t2_old - t2)
-            rms_t2 = np.sqrt(rms_t2)
+            norm_delta_t2 = np.linalg.norm(t2_old - t2)
             delta_E = E_CCSD_old - E_CCSD
 
             if print_level > 0:
-                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CCSD.real, E_CCSD.imag, E_tot, delta_E.real, delta_E.imag, rms_t1.real, rms_t1.imag, rms_t2.real, rms_t2.imag))
+                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CCSD.real, E_CCSD.imag, E_tot, delta_E.real, delta_E.imag, norm_delta_t1.real, norm_delta_t1.imag, norm_delta_t2.real, norm_delta_t2.imag))
 
-            if iteration > 1:
-                if abs(delta_E) < self.parameters['e_convergence'] and rms_t1 < self.parameters['d_convergence'] and rms_t2 < self.parameters['d_convergence']:
-                    #print("Convergence criteria met.")
-                    break
-            if iteration == self.parameters['max_iterations']:
-                if abs(delta_E) > self.parameters['e_convergence'] or rms_t2 > self.parameters['d_convergence']:
-                    warnings.warn(
-                        f"CCSD (SO) did not converge in {self.parameters['max_iterations']} iterations. "
-                        f"|ΔE| = {abs(delta_E):.2e}, RMS(T2) = {float(rms_t2.real):.2e}",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
+            converged = abs(delta_E) < e_convergence and norm_delta_t1 < t_convergence and norm_delta_t2 < t_convergence
+            if iteration > 1 and converged:
+                break
+            if iteration == self.parameters['max_iterations'] and not converged:
+                raise ConvergenceError('CCSD (SO)', iteration, {'E': abs(delta_E), 't1': norm_delta_t1, 't2': norm_delta_t2},
+                                       {'E': e_convergence, 't1': t_convergence, 't2': t_convergence})
             iteration += 1
 
         # The Lambda equations take the converged t amplitudes as fixed input, so
@@ -514,6 +507,7 @@ class cc_wfn(object):
             print("\n Iter    E_pseudo(real)     E_pseudo(imaginary)    Delta_E(real)      Delta_E(imaginary)     RMS_L1(real)       RMS_L1(imaginary)      RMS_L2(real)      RMS_L2(imaginary)")
 
         iteration = 1
+        e_convergence, t_convergence = get_correlated_convergence(self.parameters)
         while iteration <= self.parameters['max_iterations']:
             E_pseudo_old = E_pseudo
             l1_old = l1.copy()
@@ -555,24 +549,19 @@ class cc_wfn(object):
             E_pseudo = self._pseudoenergy_SO(F, G, l1, l2, o_, v_)
 
             # Compute convergence data.
-            rms_l1 = np.sqrt(oe.contract('kc,kc->', l1_old - l1, l1_old - l1))
-            rms_l2 = np.sqrt(oe.contract('klcd,klcd->', l2_old - l2, l2_old - l2))
+            norm_delta_l1 = np.linalg.norm(l1_old - l1)
+            norm_delta_l2 = np.linalg.norm(l2_old - l2)
             delta_E = E_pseudo_old - E_pseudo
 
             if print_level > 0:
-                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_pseudo.real, E_pseudo.imag, delta_E.real, delta_E.imag, rms_l1.real, rms_l1.imag, rms_l2.real, rms_l2.imag))
+                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_pseudo.real, E_pseudo.imag, delta_E.real, delta_E.imag, norm_delta_l1.real, norm_delta_l1.imag, norm_delta_l2.real, norm_delta_l2.imag))
 
-            if iteration > 1:
-                if abs(delta_E) < self.parameters['e_convergence'] and rms_l1 < self.parameters['d_convergence'] and rms_l2 < self.parameters['d_convergence']:
-                    break
-            if iteration == self.parameters['max_iterations']:
-                if abs(delta_E) > self.parameters['e_convergence'] or rms_l2 > self.parameters['d_convergence']:
-                    warnings.warn(
-                        f"CCSD Lambda (SO) did not converge in {self.parameters['max_iterations']} iterations. "
-                        f"|ΔE_pseudo| = {abs(delta_E):.2e}, RMS(L2) = {float(rms_l2.real):.2e}",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
+            converged = abs(delta_E) < e_convergence and norm_delta_l1 < t_convergence and norm_delta_l2 < t_convergence
+            if iteration > 1 and converged:
+                break
+            if iteration == self.parameters['max_iterations'] and not converged:
+                raise ConvergenceError('CCSD Lambda (SO)', iteration, {'E': abs(delta_E), 'l1': norm_delta_l1, 'l2': norm_delta_l2},
+                                       {'E': e_convergence, 'l1': t_convergence, 'l2': t_convergence})
             iteration += 1
 
         return l1, l2

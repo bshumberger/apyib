@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `e_convergence_correlated` and `t_convergence`: convergence thresholds for the CI and CC amplitudes and the
+  analytic amplitude responses, separate from the SCF's; left out, they take `e_convergence` and `d_convergence`.
+- `utils.ConvergenceError`, raised when a solver reaches `max_iterations` without converging.
 - The fields `F_el`, `F_mag` and `F_mom` are optional, like `P_nuc`: a field left out of the parameters, or
   set to None, is no field. `perturbations.get_field` reads one as a vector.
 - `analytic_gradient.EnergyGradient(parameters).compute_gradient(derivative)`: analytic RHF energy first derivatives,
@@ -73,6 +76,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   core on/off).
 
 ### Changed
+- Every iterative solver raises `ConvergenceError` when it does not converge, in place of a warning (SCF, CI, CC)
+  or a printed message (the analytic CID and CISD amplitude responses). The amplitude change is measured as a
+  true norm, sqrt(sum |t_old - t|^2), so complex amplitudes (in a magnetic field) are tested correctly.
 - `Hamiltonian.E_nuc` includes the nuclear magnetic moment in the magnetic field,
   -m^n . B with m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston et al. 2024,
   Eq. 49), when both `P_nuc` and `F_mag` are set. The finite-difference

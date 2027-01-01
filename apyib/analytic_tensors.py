@@ -7,7 +7,7 @@ from apyib.analytic_base import AnalyticDerivative
 from apyib.perturbations import ORBITAL_RESPONSE
 from apyib.mp2_wfn import mp2_wfn
 from apyib.ci_wfn import ci_wfn
-from apyib.utils import solve_general_DIIS
+from apyib.utils import ConvergenceError, get_correlated_convergence, solve_general_DIIS
 
 GAUGES = ('common-origin', 'distributed-origin')
 METHODS = ('RHF', 'MP2', 'CID', 'CISD')
@@ -328,8 +328,8 @@ class AnalyticTensor(AnalyticDerivative):
         Returns
         -------
         ndarray
-            dt2, converged to parameters['e_convergence'] in the projected energy derivative and
-            parameters['d_convergence'] in dt2.
+            dt2, converged to e_convergence_correlated in the projected energy derivative and t_convergence in
+            dt2 (utils.get_correlated_convergence).
 
         Notes
         -----
@@ -353,6 +353,7 @@ class AnalyticTensor(AnalyticDerivative):
         # The part of the residual that does not depend on dt2 is fixed by the perturbation; built once.
         driver = dERI_abij + dH_t2
         iteration = 1
+        e_convergence, t_convergence = get_correlated_convergence(self.parameters)
         while iteration <= self.parameters['max_iterations']:
             dE_proj_old = dE_proj
             dt2_old = dt2.copy()
@@ -372,14 +373,15 @@ class AnalyticTensor(AnalyticDerivative):
                 dt2 = np.reshape(amplitude_vector, dt2.shape)
 
             dE_proj = oe.contract('ijab,ijab->', t2, dERI_ijab) + oe.contract('ijab,ijab->', dt2, ERI_ijab)
-            rms_dt2 = np.sqrt(oe.contract('ijab,ijab->', dt2_old - dt2, dt2_old - dt2))
+            norm_delta_dt2 = np.linalg.norm(dt2_old - dt2)
             delta_dE_proj = dE_proj_old - dE_proj
-            if iteration > 1:
-                if abs(delta_dE_proj) < self.parameters['e_convergence'] and rms_dt2 < self.parameters['d_convergence']:
-                    break
-            if iteration == self.parameters['max_iterations']:
-                if abs(delta_dE_proj) > self.parameters['e_convergence'] or rms_dt2 > self.parameters['d_convergence']:
-                    print("Not converged.")
+            converged = abs(delta_dE_proj) < e_convergence and norm_delta_dt2 < t_convergence
+            if iteration > 1 and converged:
+                break
+            if iteration == self.parameters['max_iterations'] and not converged:
+                raise ConvergenceError('CID amplitude response', iteration,
+                                       {'dE': abs(delta_dE_proj), 'dt2': norm_delta_dt2},
+                                       {'dE': e_convergence, 'dt2': t_convergence})
             iteration += 1
         return dt2
 
@@ -404,8 +406,8 @@ class AnalyticTensor(AnalyticDerivative):
         Returns
         -------
         dt1, dt2 : ndarray
-            Converged to parameters['e_convergence'] in the projected energy derivative and
-            parameters['d_convergence'] in dt1 and dt2.
+            Converged to e_convergence_correlated in the projected energy derivative and t_convergence in dt1
+            and dt2 (utils.get_correlated_convergence).
 
         Notes
         -----
@@ -439,6 +441,7 @@ class AnalyticTensor(AnalyticDerivative):
         driver_doubles = dERI_abij + dH_doubles
 
         iteration = 1
+        e_convergence, t_convergence = get_correlated_convergence(self.parameters)
         while iteration <= self.parameters['max_iterations']:
             dE_proj_old = dE_proj
             dt1_old = dt1.copy()
@@ -465,15 +468,17 @@ class AnalyticTensor(AnalyticDerivative):
                 dt2 = np.reshape(amplitude_vector[dt1.size:], dt2.shape)
 
             dE_proj = projected_energy_derivative(dt1, dt2)
-            rms_dt1 = np.sqrt(oe.contract('ia,ia->', dt1_old - dt1, dt1_old - dt1))
-            rms_dt2 = np.sqrt(oe.contract('ijab,ijab->', dt2_old - dt2, dt2_old - dt2))
+            norm_delta_dt1 = np.linalg.norm(dt1_old - dt1)
+            norm_delta_dt2 = np.linalg.norm(dt2_old - dt2)
             delta_dE_proj = dE_proj_old - dE_proj
-            converged = (abs(delta_dE_proj) < self.parameters['e_convergence']
-                         and rms_dt1 < self.parameters['d_convergence'] and rms_dt2 < self.parameters['d_convergence'])
+            converged = (abs(delta_dE_proj) < e_convergence
+                         and norm_delta_dt1 < t_convergence and norm_delta_dt2 < t_convergence)
             if iteration > 1 and converged:
                 break
             if iteration == self.parameters['max_iterations'] and not converged:
-                print("Not converged.")
+                raise ConvergenceError('CISD amplitude response', iteration,
+                                       {'dE': abs(delta_dE_proj), 'dt1': norm_delta_dt1, 'dt2': norm_delta_dt2},
+                                       {'dE': e_convergence, 'dt1': t_convergence, 'dt2': t_convergence})
             iteration += 1
         return dt1, dt2
 

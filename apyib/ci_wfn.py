@@ -1,6 +1,5 @@
 """Contains the configuration interaction doubles (CID) wavefunction object."""
 
-import warnings
 import psi4
 import numpy as np
 import scipy.linalg as la
@@ -14,6 +13,7 @@ from apyib.utils import compute_ERI_MO
 from apyib.utils import compute_F_SO
 from apyib.utils import compute_ERI_SO
 from apyib.utils import solve_general_DIIS
+from apyib.utils import ConvergenceError, get_correlated_convergence
 
 np.set_printoptions(precision=10, linewidth=200, threshold=200, suppress=True)
 class ci_wfn(object):
@@ -83,6 +83,7 @@ class ci_wfn(object):
 
         # Start iterative procedure.
         iteration = 1 
+        e_convergence, t_convergence = get_correlated_convergence(self.parameters)
         while iteration <= self.parameters['max_iterations']:
             E_CID_old = E_CID
             t2_old = t2.copy()
@@ -124,25 +125,18 @@ class ci_wfn(object):
             E_tot = self.wfn.E_SCF + E_CID + self.H.E_nuc
 
             # Compute convergence data.
-            rms_t2 = oe.contract('ijab,ijab->', t2_old - t2, t2_old - t2)
-            rms_t2 = np.sqrt(rms_t2)
+            norm_delta_t2 = np.linalg.norm(t2_old - t2)
             delta_E = E_CID_old - E_CID
 
             if print_level > 0:
-                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CID.real, E_CID.imag, E_tot, delta_E.real, delta_E.imag, rms_t2.real, rms_t2.imag))
+                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CID.real, E_CID.imag, E_tot, delta_E.real, delta_E.imag, norm_delta_t2.real, norm_delta_t2.imag))
 
-            if iteration > 1:
-                if abs(delta_E) < self.parameters['e_convergence'] and rms_t2 < self.parameters['d_convergence']:
-                    #print("Convergence criteria met.")
-                    break
-            if iteration == self.parameters['max_iterations']:
-                if abs(delta_E) > self.parameters['e_convergence'] or rms_t2 > self.parameters['d_convergence']:
-                    warnings.warn(
-                        f"CID did not converge in {self.parameters['max_iterations']} iterations. "
-                        f"|ΔE| = {abs(delta_E):.2e}, RMS(T2) = {float(rms_t2.real):.2e}",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
+            converged = abs(delta_E) < e_convergence and norm_delta_t2 < t_convergence
+            if iteration > 1 and converged:
+                break
+            if iteration == self.parameters['max_iterations'] and not converged:
+                raise ConvergenceError('CID', iteration, {'E': abs(delta_E), 't2': norm_delta_t2},
+                                       {'E': e_convergence, 't2': t_convergence})
             iteration += 1
 
         if print_level > 0:
@@ -219,6 +213,7 @@ class ci_wfn(object):
 
         # Start iterative procedure.
         iteration = 1
+        e_convergence, t_convergence = get_correlated_convergence(self.parameters)
         while iteration <= self.parameters['max_iterations']:
             E_CID_old = E_CID
             t2_old = t2.copy()
@@ -259,25 +254,18 @@ class ci_wfn(object):
             E_tot = self.wfn.E_SCF + E_CID + self.H.E_nuc
 
             # Compute convergence data.
-            rms_t2 = oe.contract('ijab,ijab->', t2_old - t2, t2_old - t2)
-            rms_t2 = np.sqrt(rms_t2)
+            norm_delta_t2 = np.linalg.norm(t2_old - t2)
             delta_E = E_CID_old - E_CID
 
             if print_level > 0:
-                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CID.real, E_CID.imag, E_tot, delta_E.real, delta_E.imag, rms_t2.real, rms_t2.imag))
+                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CID.real, E_CID.imag, E_tot, delta_E.real, delta_E.imag, norm_delta_t2.real, norm_delta_t2.imag))
 
-            if iteration > 1:
-                if abs(delta_E) < self.parameters['e_convergence'] and rms_t2 < self.parameters['d_convergence']:
-                    #print("Convergence criteria met.")
-                    break
-            if iteration == self.parameters['max_iterations']:
-                if abs(delta_E) > self.parameters['e_convergence'] or rms_t2 > self.parameters['d_convergence']:
-                    warnings.warn(
-                        f"CID (SO) did not converge in {self.parameters['max_iterations']} iterations. "
-                        f"|ΔE| = {abs(delta_E):.2e}, RMS(T2) = {float(rms_t2.real):.2e}",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
+            converged = abs(delta_E) < e_convergence and norm_delta_t2 < t_convergence
+            if iteration > 1 and converged:
+                break
+            if iteration == self.parameters['max_iterations'] and not converged:
+                raise ConvergenceError('CID (SO)', iteration, {'E': abs(delta_E), 't2': norm_delta_t2},
+                                       {'E': e_convergence, 't2': t_convergence})
             iteration += 1
 
         return E_CID, t2
@@ -323,6 +311,7 @@ class ci_wfn(object):
 
         # Start iterative procedure.
         iteration = 1 
+        e_convergence, t_convergence = get_correlated_convergence(self.parameters)
         while iteration <= self.parameters['max_iterations']:
             E_CISD_old = E_CISD
             t1_old = t1.copy()
@@ -382,28 +371,20 @@ class ci_wfn(object):
             E_tot = self.wfn.E_SCF + E_CISD + self.H.E_nuc
 
             # Compute convergence data.
-            rms_t1 = oe.contract('ia,ia->', t1_old - t1, t1_old - t1)
-            rms_t1 = np.sqrt(rms_t1)
+            norm_delta_t1 = np.linalg.norm(t1_old - t1)
 
-            rms_t2 = oe.contract('ijab,ijab->', t2_old - t2, t2_old - t2)
-            rms_t2 = np.sqrt(rms_t2)
+            norm_delta_t2 = np.linalg.norm(t2_old - t2)
             delta_E = E_CISD_old - E_CISD
 
             if print_level > 0:
-                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CISD.real, E_CISD.imag, E_tot, delta_E.real, delta_E.imag, rms_t1.real, rms_t1.imag, rms_t2.real, rms_t2.imag))
+                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CISD.real, E_CISD.imag, E_tot, delta_E.real, delta_E.imag, norm_delta_t1.real, norm_delta_t1.imag, norm_delta_t2.real, norm_delta_t2.imag))
 
-            if iteration > 1:
-                if abs(delta_E) < self.parameters['e_convergence'] and rms_t1 < self.parameters['d_convergence'] and rms_t2 < self.parameters['d_convergence']:
-                    #print("Convergence criteria met.")
-                    break
-            if iteration == self.parameters['max_iterations']:
-                if abs(delta_E) > self.parameters['e_convergence'] or rms_t2 > self.parameters['d_convergence']:
-                    warnings.warn(
-                        f"CISD (SO) did not converge in {self.parameters['max_iterations']} iterations. "
-                        f"|ΔE| = {abs(delta_E):.2e}, RMS(T2) = {float(rms_t2.real):.2e}",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
+            converged = abs(delta_E) < e_convergence and norm_delta_t1 < t_convergence and norm_delta_t2 < t_convergence
+            if iteration > 1 and converged:
+                break
+            if iteration == self.parameters['max_iterations'] and not converged:
+                raise ConvergenceError('CISD (SO)', iteration, {'E': abs(delta_E), 't1': norm_delta_t1, 't2': norm_delta_t2},
+                                       {'E': e_convergence, 't1': t_convergence, 't2': t_convergence})
             iteration += 1
 
         #### Testing adjoint formulation of CISD equations. ####
@@ -477,6 +458,7 @@ class ci_wfn(object):
 
         # Start iterative procedure.
         iteration = 1
+        e_convergence, t_convergence = get_correlated_convergence(self.parameters)
         while iteration <= self.parameters['max_iterations']:
             E_CISD_old = E_CISD
             t1_old = t1.copy()
@@ -540,28 +522,20 @@ class ci_wfn(object):
             E_tot = self.wfn.E_SCF + self.H.E_nuc + E_CISD
 
             # Compute convergence data.
-            rms_t1 = oe.contract('ia,ia->', t1_old - t1, t1_old - t1)
-            rms_t1 = np.sqrt(rms_t1)
+            norm_delta_t1 = np.linalg.norm(t1_old - t1)
 
-            rms_t2 = oe.contract('ijab,ijab->', t2_old - t2, t2_old - t2)
-            rms_t2 = np.sqrt(rms_t2)
+            norm_delta_t2 = np.linalg.norm(t2_old - t2)
             delta_E = E_CISD_old - E_CISD
 
             if print_level > 0:
-                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CISD.real, E_CISD.imag, E_tot, delta_E.real, delta_E.imag, rms_t1.real, rms_t1.imag, rms_t2.real, rms_t2.imag))
+                print(" %02d %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f %20.12f" % (iteration, E_CISD.real, E_CISD.imag, E_tot, delta_E.real, delta_E.imag, norm_delta_t1.real, norm_delta_t1.imag, norm_delta_t2.real, norm_delta_t2.imag))
 
-            if iteration > 1:
-                if abs(delta_E) < self.parameters['e_convergence'] and rms_t1 < self.parameters['d_convergence'] and rms_t2 < self.parameters['d_convergence']:
-                    #print("Convergence criteria met.")
-                    break
-            if iteration == self.parameters['max_iterations']:
-                if abs(delta_E) > self.parameters['e_convergence'] or rms_t2 > self.parameters['d_convergence']:
-                    warnings.warn(
-                        f"CISD did not converge in {self.parameters['max_iterations']} iterations. "
-                        f"|ΔE| = {abs(delta_E):.2e}, RMS(T2) = {float(rms_t2.real):.2e}",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
+            converged = abs(delta_E) < e_convergence and norm_delta_t1 < t_convergence and norm_delta_t2 < t_convergence
+            if iteration > 1 and converged:
+                break
+            if iteration == self.parameters['max_iterations'] and not converged:
+                raise ConvergenceError('CISD', iteration, {'E': abs(delta_E), 't1': norm_delta_t1, 't2': norm_delta_t2},
+                                       {'E': e_convergence, 't1': t_convergence, 't2': t_convergence})
             iteration += 1
 
         if print_level > 0:
