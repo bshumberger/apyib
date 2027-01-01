@@ -8,112 +8,113 @@ from types import SimpleNamespace
 from apyib.hamiltonian import Hamiltonian
 from apyib.hf_wfn import hf_wfn
 from apyib.utils import get_slices
+from apyib.integrals import compute_phase_space_coupling
+from apyib.perturbations import LEVI_CIVITA, ORBITAL_RESPONSE
+
+# Smallest orbital-energy gap (E_h) allowed between a pair whose response is solved from the gap (the dependent pairs:
+# every occupied-occupied and virtual-virtual pair for canonical orbitals). Those U grow as 1/gap and the analytic
+# second derivatives are quadratic in U, so rounding grows as machine epsilon / gap^2: about 1e-6 at this gap, the
+# accuracy at which the analytic routes are checked against finite difference. Pairs degenerate by symmetry (NH3,
+# 1.6e-7) fall below it; the genuine near-degeneracies in the test molecules (H2O2 lone pairs, 1.6e-4) do not.
+DEGENERACY_THRESHOLD = 1e-5
+
+# Parameters that must be zero: the analytic derivatives are taken at zero field and zero nuclear momentum, where the
+# skeleton derivatives of hamiltonian.py are the full ones.
+FIELD_PARAMETERS = ('F_el', 'F_mag', 'F_mom', 'P_nuc')
 
 
-def _cphf_fill_U(U_ov_k, A, F, D_oo, D_vv,
-                 nbf, no, nv, o, v, f_, o_, v_,
-                 ov_sign, S_k, h_dep_k, dep_sign, do_dep, orbitals, dtype):
-    """Fill one CPHF U matrix from its pre-solved OV block.
+def _fill_orbital_response(U_vo, A, F, D_oo, D_vv, no, nv, o, v, f_, o_, v_, response, F_alpha, S_alpha,
+                           solve_dependent_pairs, orbitals):
+    """Assemble the full CPHF matrix U from its solved virtual-occupied block.
 
-    Module-level so it is picklable for multiprocessing.Pool.
+    Module level so it can be sent to a spawned worker.
 
     Parameters
     ----------
-    U_ov_k : ndarray, shape (nv, no)
-        Solved OV block for perturbation k, from G @ B_all[:,k].
+    U_vo : ndarray, shape (nv, no)
+        Solved independent (virtual-occupied) block.
     A : ndarray, shape (nbf, nbf, nbf, nbf)
-        Full CPHF A-tensor.
+        Orbital Hessian of the response: A'_pqrs (real) or A''_pqrs (imaginary), see _build_orbital_hessian.
     F : ndarray, shape (nbf, nbf)
-        Reference Fock matrix.
+        Reference MO Fock matrix.
     D_oo, D_vv : ndarray
-        Orbital-energy denominators for occupied-occupied and
-        virtual-virtual dependent-pair equations.
-    nbf, no, nv : int
-        Orbital counts.
+        Orbital-energy differences eps_j - eps_i (eps_b - eps_a), with ones on the diagonal.
+    no, nv : int
+        Numbers of occupied and virtual orbitals.
     o, v : slice
-        Occupied and virtual slices.
+        Occupied and virtual orbitals.
     f_, o_, v_ : slice
-        Frozen-core, active occupied, and virtual slices for block-
-        diagonal constraints.
-    ov_sign : {-1, +1}
-        -1: U[o,v] = -U[v,o].T (real); +1: U[o,v] = +U[v,o].T (imag).
-    S_k : ndarray or None
-        Full overlap-derivative matrix for nuclear perturbations; None
-        for field perturbations.
-    h_dep_k : ndarray or None
-        Perturbation operator for dependent-pair B-vectors; None to skip.
-    dep_sign : {+1, -1}
-        Sign of h in dependent-pair B vector (+1 real, -1 magnetic).
-    do_dep : bool
-        Whether to solve dependent-pair equations.
-    orbitals : str
-        'non-canonical' or 'canonical'.
-    dtype : type
-        numpy dtype for U (float or complex).
+        Frozen-core, active occupied, and virtual orbitals.
+    response : perturbations.OrbitalResponse
+        Whether the perturbation is imaginary (U holds the imaginary part) and whether it moves the basis.
+    F_alpha : ndarray, shape (nbf, nbf)
+        Skeleton derivative of the Fock matrix (imaginary part for an imaginary perturbation).
+    S_alpha : ndarray, shape (nbf, nbf) or None
+        Skeleton overlap derivative; required for a basis-dependent perturbation, None otherwise.
+    solve_dependent_pairs : bool
+        Whether the occupied-occupied and virtual-virtual blocks are solved (frozen core or canonical orbitals).
+    orbitals : {'non-canonical', 'canonical'}
 
     Returns
     -------
-    U : ndarray, shape (nbf, nbf)
+    ndarray, shape (nbf, nbf)
+
+    Raises
+    ------
+    ValueError
+        If S_alpha is given for a basis-independent perturbation or missing for a basis-dependent one.
+    NotImplementedError
+        For an imaginary basis-dependent perturbation (GIAOs), whose orthonormality, dependent-pair and non-canonical
+        forms are not yet derived; each real-form expression below would give a wrong answer for it.
     """
-    # Assemble the full CPHF coefficient matrix U from its solved independent
-    # (virtual-occupied) block.  U_pq = <p|dq/dx> is the orbital-rotation
-    # response of MO q to perturbation x; only the v-o block is independent,
-    # and the remaining blocks follow from orbital orthonormality U + U^T = -S^x.
-    U = np.zeros((nbf, nbf), dtype=dtype)
-    U[v, o] = U_ov_k
+    if response.basis_dependent != (S_alpha is not None):
+        raise ValueError(f"The {response.name} is {'' if response.basis_dependent else 'not '}basis dependent, "
+                         f"so S_alpha must {'' if response.basis_dependent else 'not '}be given.")
+    if response.imaginary and response.basis_dependent:
+        raise NotImplementedError(f"The orbital response of an imaginary basis-dependent perturbation "
+                                  f"({response.name} with field-dependent orbitals) is not yet derived.")
+    nbf = no + nv
+    U = np.zeros((nbf, nbf), dtype=np.result_type(U_vo, F_alpha))
+    U[v, o] = U_vo
 
-    # Occupied-virtual block from orthonormality: U[o,v] = ov_sign*U[v,o]^T - S[o,v].
-    # ov_sign = -1 (real perturbation, Hermitian U) or +1 (imaginary, anti-Hermitian U);
-    # the -S[o,v] overlap-derivative term is zero for field perturbations.
-    U[o, v] = ov_sign * U[v, o].T - (S_k[o, v] if S_k is not None else 0)
+    # Orthonormality U*_pq + U_qp + S_pq = 0 on the occupied-virtual block, U = i u for an imaginary perturbation:
+    #   real, basis independent:       U_ia = -U_ai
+    #   real, basis dependent:         U_ia = -U_ai - S_ia
+    #   imaginary, basis independent:  u_ia = +u_ai
+    if response.imaginary:
+        U[o, v] = U[v, o].T
+    elif response.basis_dependent:
+        U[o, v] = -U[v, o].T - S_alpha[o, v]
+    else:
+        U[o, v] = -U[v, o].T
 
-    if do_dep:
-        # Dependent occ-occ and virt-virt blocks.  These are non-redundant only
-        # with frozen core or canonical orbitals; solve the orbital-energy-weighted
-        # equation (eps_i - eps_j) U_ij = B_ij, where B couples the perturbation h
-        # to the already-solved U[v,o] through the CPHF A-tensor.
-        h = h_dep_k
-        S = S_k
-        B_oo = dep_sign * h[o, o] + oe.contract('em,iejm->ij', U[v, o], A.swapaxes(1, 2)[o, v, o, o])
-        B_vv = dep_sign * h[v, v] + oe.contract('em,aebm->ab', U[v, o], A.swapaxes(1, 2)[v, v, v, o])
-        if S is not None:
-            # Nuclear overlap-derivative corrections to the dependent-pair RHS
-            # (absent for field perturbations, where the overlap derivative S^x = 0).
-            B_oo -= oe.contract('ij,jj->ij', S[o, o], F[o, o])
-            B_oo -= 0.5 * oe.contract('mn,imjn->ij', S[o, o], A.swapaxes(1, 2)[o, o, o, o])
-            B_vv -= oe.contract('ab,bb->ab', S[v, v], F[v, v])
-            B_vv -= 0.5 * oe.contract('mn,ambn->ab', S[o, o], A.swapaxes(1, 2)[v, o, v, o])
-        # Divide by the orbital-energy denominators (diagonal i==j / a==b set below).
-        U[o, o] = B_oo / D_oo
-        U[v, v] = B_vv / D_vv
-
-        # The diagonal (i==i, a==a) is not fixed by the energy-weighted equation
-        # above (its denominator vanishes); orthonormality pins it to U_pp = -0.5*S_pp
-        # for a nuclear perturbation, or 0 for a field (where S^x = 0).
-        if S is not None:
-            for j in range(no):
-                U[j, j] = -0.5 * S[j, j]
-            for b in range(no, nbf):
-                U[b, b] = -0.5 * S[b, b]
+    if solve_dependent_pairs:
+        # dF_pq/d alpha = 0 for p != q in the same block (canonical orbitals), with A' or A'' as the response requires:
+        #   (eps_j - eps_i) U_ij = F^alpha_ij + sum_em U_em A_iejm [- S^alpha_ij eps_j - (1/2) sum_mn S^alpha_mn A'_imjn]
+        #   (eps_b - eps_a) U_ab = F^alpha_ab + sum_em U_em A_aebm [- S^alpha_ab eps_b - (1/2) sum_mn S^alpha_mn A'_ambn]
+        # the bracketed overlap terms for a basis-dependent perturbation only.
+        if response.basis_dependent:
+            # Real here (the imaginary case raised above), so the orbital Hessian is A', as the overlap terms need.
+            A_prime = A
+            U[o, o] = (F_alpha[o, o] + oe.contract('em,iejm->ij', U[v, o], A[o, v, o, o])
+                       - oe.contract('ij,jj->ij', S_alpha[o, o], F[o, o])
+                       - 0.5 * oe.contract('mn,imjn->ij', S_alpha[o, o], A_prime[o, o, o, o])) / D_oo
+            U[v, v] = (F_alpha[v, v] + oe.contract('em,aebm->ab', U[v, o], A[v, v, v, o])
+                       - oe.contract('ab,bb->ab', S_alpha[v, v], F[v, v])
+                       - 0.5 * oe.contract('mn,ambn->ab', S_alpha[o, o], A_prime[v, o, v, o])) / D_vv
         else:
-            for j in range(no):
-                U[j, j] = 0.0
-            for b in range(no, nbf):
-                U[b, b] = 0.0
+            U[o, o] = (F_alpha[o, o] + oe.contract('em,iejm->ij', U[v, o], A[o, v, o, o])) / D_oo
+            U[v, v] = (F_alpha[v, v] + oe.contract('em,aebm->ab', U[v, o], A[v, v, v, o])) / D_vv
+        # The diagonal is fixed by orthonormality alone: 2 Re U_pp = -S_pp, and the free phase Im U_pp is set to 0.
+        U[np.diag_indices(nbf)] = -0.5 * np.diag(S_alpha) if response.basis_dependent else 0.0
 
-    # Non-canonical (block-diagonal) MOs: the HF energy is invariant to unitary
-    # mixing within the frozen, active-occupied, and virtual subspaces, so those
-    # within-block rotations are not determined by the CPHF equations.  They are
-    # fixed directly by orthonormality (-0.5*S within each block, 0 for fields).
+    # Non-canonical orbitals: the energy is invariant to rotations within the frozen, active-occupied, and virtual
+    # blocks, so those rotations are fixed by orthonormality alone:
+    #   basis dependent:    U_pq = -(1/2) S^alpha_pq
+    #   basis independent:  U_pq = 0
     if orbitals == 'non-canonical':
-        if S_k is not None:
-            U[f_, f_] = -0.5 * S_k[f_, f_]
-            U[o_, o_] = -0.5 * S_k[o_, o_]
-            U[v_, v_] = -0.5 * S_k[v_, v_]
-        else:
-            U[f_, f_] = 0.0
-            U[o_, o_] = 0.0
-            U[v_, v_] = 0.0
+        for block in (f_, o_, v_):
+            U[block, block] = -0.5 * S_alpha[block, block] if response.basis_dependent else 0.0
 
     return U
 
@@ -127,21 +128,82 @@ class AnalyticDerivative:
     Parameters
     ----------
     parameters : dict
-        Calculation parameters (see :func:`apyib.energy.energy`).
+        Calculation parameters (see apyib.energy.energy).
     """
 
     def __init__(self, parameters):
-        """Run a single RHF SCF and store the converged wavefunction.
-
-        Parameters
-        ----------
-        parameters : dict
-            Calculation parameters (see :func:`apyib.energy.energy`).
-        """
         self.parameters = parameters
         self.H = Hamiltonian(parameters)
         self.wfn = hf_wfn(self.H)
         E_SCF, self.C = self.wfn.solve_SCF(parameters)
+
+    def _check_zero_field_and_momentum(self, derivative):
+        """Raise if a field or the nuclear momentum is switched on.
+
+        Parameters
+        ----------
+        derivative : perturbations.EnergyDerivative
+            The derivative being computed, named in the error.
+
+        Raises
+        ------
+        ValueError
+            If any of FIELD_PARAMETERS is nonzero.
+        """
+        for key in FIELD_PARAMETERS:
+            if np.any(np.asarray(self.parameters.get(key, 0.0)) != 0):
+                raise ValueError(f"{derivative.name}: the analytic derivatives are taken at zero field and zero "
+                                 f"nuclear momentum, but {key} is nonzero.")
+
+    def _check_no_giao(self, derivative):
+        """Raise for a magnetic-field derivative with GIAOs.
+
+        Parameters
+        ----------
+        derivative : perturbations.EnergyDerivative
+            The derivative being computed, named in the error.
+
+        Raises
+        ------
+        NotImplementedError
+            If the derivative steps the magnetic field and parameters['magnetic_gauge_origin'] is 'GIAO'.
+        """
+        if 'F_mag' in derivative.stepped_parameters and self.parameters.get('magnetic_gauge_origin') == 'GIAO':
+            raise NotImplementedError(f"{derivative.name}: GIAOs (field-dependent orbitals) need the field derivatives "
+                                      "of the overlap and integrals, which Psi4 does not provide.")
+
+    @staticmethod
+    def _skeleton_energy_derivative(o, eps, h_X, S_X=None, ERI_X=None):
+        """The skeleton part of an RHF energy derivative, from integral derivatives of any order.
+
+        Parameters
+        ----------
+        o : slice
+            The occupied orbitals.
+        eps : ndarray, shape (nbf,)
+            Orbital energies.
+        h_X : ndarray, shape (no, no)
+            Derivative of the one-electron Hamiltonian, occupied block.
+        S_X : ndarray, shape (no, no), optional
+            Derivative of the overlap; None for a perturbation that does not move the basis.
+        ERI_X : ndarray, shape (no, no, no, no), optional
+            Derivative of <ij|kl>; None for a perturbation that does not move the basis.
+
+        Returns
+        -------
+        float
+            2 sum_i h^X_ii + sum_ij (2<ij|ij>^X - <ij|ji>^X) - 2 sum_i eps_i S^X_ii.
+
+        Notes
+        -----
+        X is one perturbation x for the first derivative, where this is the whole electronic part, and a pair xy for the
+        second derivative, where the orbital-response terms are added to it.
+        """
+        #   dE^x      = 2 sum_i h^x_ii  + sum_ij (2<ij|ij>^x  - <ij|ji>^x)  - 2 sum_i eps_i S^x_ii  + dE_nuc^x
+        #   d2E^{xy}  = 2 sum_i h^xy_ii + sum_ij (2<ij|ij>^xy - <ij|ji>^xy) - 2 sum_i eps_i S^xy_ii + (response terms)
+        return (2 * oe.contract('ii->', h_X)
+                + (0.0 if ERI_X is None else oe.contract('ijij->', 2 * ERI_X - ERI_X.swapaxes(2, 3)))
+                - (0.0 if S_X is None else 2 * oe.contract('ii,i->', S_X, eps[o])))
 
     def _setup_mo_basis(self):
         """Build the MO-basis quantities shared by all compute methods.
@@ -199,150 +261,332 @@ class AnalyticDerivative:
             h=h, ERI=ERI, F=F, mints=mints,
         )
 
-    def _solve_cphf(self, G, A, B_all, nbf, no, nv, o, v, F, orbitals, f_, o_, v_,
-                    ov_sign=-1, S_all=None, h_dep_all=None, dep_sign=+1,
-                    dtype=float, num_processes=1):
-        """Solve the CPHF equations for npert perturbation directions at once.
-
-        The dominant step is the batched OV solve ``U_ov_all = G @ B_all``,
-        a single BLAS dgemm call for all npert right-hand sides.
-        Per-perturbation U-matrix filling can be run in parallel when
-        ``num_processes > 1``.
+    def _build_orbital_hessian(self, mo_basis_bundle, response):
+        """Build the orbital Hessian of a perturbation and invert its virtual-occupied block.
 
         Parameters
         ----------
-        G : ndarray, shape (nv*no, nv*no)
-            Inverted CPHF kernel from :meth:`_build_cphf_A`.
-        A : ndarray, shape (nbf, nbf, nbf, nbf)
-            Full CPHF A-tensor for dependent-pair equations.
-        B_all : ndarray, shape (nv*no, npert)
-            RHS vectors; one column per perturbation direction.
-            Nuclear: ``-F_a[v,o] + S-overlap terms``.
-            Electric (LG): ``-h[v,o]``.
-            Magnetic / velocity gauge: ``+h[v,o]``.
-        nbf, no, nv : int
-            Basis function, occupied, and virtual orbital counts.
-        o, v : slice
-            Occupied and virtual orbital index slices.
-        F : ndarray, shape (nbf, nbf)
-            Reference Fock matrix in the MO basis.
-        orbitals : {'non-canonical', 'canonical'}
-            Controls block-diagonal constraint filling.
-        f_, o_, v_ : slice
-            Frozen-core, active occupied, and virtual index slices.
-        ov_sign : {-1, +1}
-            Sign in ``U[o,v] = ov_sign * U[v,o].T - S[o,v]``.
-            Use ``-1`` for real perturbations (nuclear, electric length gauge);
-            use ``+1`` for imaginary perturbations (magnetic, velocity gauge).
-        S_all : ndarray, shape (npert, nbf, nbf) or None
-            Full overlap-derivative matrices for nuclear perturbations.
-            Provides ``S[o,v]``, ``S[o,o]``, ``S[v,v]`` for U filling.
-            Pass ``None`` for field perturbations where overlap derivatives vanish.
-        h_dep_all : ndarray, shape (npert, nbf, nbf) or None
-            Perturbation operator for dependent-pair B-vectors.
-            Nuclear: perturbed Fock ``F_a``.
-            Electric (LG): dipole ``mu``.
-            Magnetic / velocity gauge: ``L/2`` or nabla.
-            Pass ``None`` to skip dependent-pair equations.
-        dep_sign : {+1, -1}
-            Sign of h in the dependent-pair B vector.
-            Use ``+1`` for real perturbations, ``-1`` for magnetic /
-            velocity gauge.
-        dtype : type
-            numpy dtype for U matrices; ``float`` for real perturbations,
-            ``complex`` for imaginary perturbations.
-        num_processes : int
-            Number of parallel worker processes for the per-perturbation U
-            filling.  Default 1 runs sequentially; ``> 1`` spawns a
-            ``multiprocessing.Pool``.
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        response : perturbations.OrbitalResponse
+            How the perturbation enters the CPHF equations.
 
         Returns
         -------
-        U_list : list of ndarray, each shape (nbf, nbf)
-            CPHF U-coefficient matrices, one per perturbation direction.
+        types.SimpleNamespace
+            ``response``; ``A``, shape (nbf, nbf, nbf, nbf), the orbital Hessian A'_pqrs (real) or A''_pqrs
+            (imaginary), its virtual pair a, b and occupied pair i, j extended to all orbitals; and ``G_inverse``, shape
+            (nv*no, nv*no), the inverse of G_abij = (eps_b - eps_j) delta_ab delta_ij + A_abij with rows (a, i) and
+            columns (b, j).
+        """
+        # A' and A'' depend only on whether the perturbation is imaginary, so each is built once per MO basis and
+        # shared by every perturbation of that kind.
+        orbital_hessians = mo_basis_bundle.__dict__.setdefault('orbital_hessians', {})
+        if response.imaginary not in orbital_hessians:
+            no, nv, o, v = mo_basis_bundle.no, mo_basis_bundle.nv, mo_basis_bundle.o, mo_basis_bundle.v
+            ERI, eps = mo_basis_bundle.ERI, self.wfn.eps  # ERI[p, q, r, s] = <pq|rs>
+            #   real:       A'_pqrs  = 2<pq|rs> - <pq|sr> + 2<ps|rq> - <ps|qr>
+            #   imaginary:  A''_pqrs = 2<ps|rq> - <ps|qr> - 2<pq|rs> + <pq|sr>
+            if response.imaginary:
+                A = (2 * ERI.transpose(0, 3, 2, 1) - ERI.transpose(0, 2, 3, 1)
+                     - 2 * ERI + ERI.swapaxes(2, 3))
+            else:
+                A = (2 * ERI - ERI.swapaxes(2, 3)
+                     + 2 * ERI.transpose(0, 3, 2, 1) - ERI.transpose(0, 2, 3, 1))
+            #   G_abij = (eps_b - eps_j) delta_ab delta_ij + A_abij
+            G = (oe.contract('ab,ij,bj->abij', np.eye(nv), np.eye(no), eps[v].reshape(-1, 1) - eps[o])
+                 + A[v, v, o, o])
+            # Inverted once, as a matrix with rows (a, i) and columns (b, j): each direction's U[v, o] is one product.
+            G_matrix = G.transpose(0, 2, 1, 3).reshape(nv * no, nv * no)
+            orbital_hessians[response.imaginary] = (A, np.linalg.inv(G_matrix))
+        A, G_inverse = orbital_hessians[response.imaginary]
+        return SimpleNamespace(response=response, A=A, G_inverse=G_inverse)
+
+    def _solve_cphf(self, mo_basis_bundle, orbital_hessian, F_alpha_all, S_alpha_all=None, orbitals='non-canonical',
+                    num_processes=1):
+        """Solve the CPHF equations for any number of directions of one perturbation.
+
+        Parameters
+        ----------
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        orbital_hessian : types.SimpleNamespace
+            From _build_orbital_hessian; its response decides the real or imaginary form.
+        F_alpha_all : ndarray, shape (npert, nbf, nbf)
+            Skeleton derivatives of the MO Fock matrix, one per direction (imaginary parts for an imaginary
+            perturbation).
+        S_alpha_all : ndarray, shape (npert, nbf, nbf), optional
+            Skeleton MO overlap derivatives. Required for a basis-dependent perturbation and refused otherwise.
+        orbitals : {'non-canonical', 'canonical'}, optional
+            Default 'non-canonical'.
+        num_processes : int, optional
+            1 (default) assembles the U matrices here; more uses spawned workers.
+
+        Returns
+        -------
+        list of ndarray, each shape (nbf, nbf)
+            U[p, q], the response of MO q along MO p, one per direction.
+
+        Raises
+        ------
+        ValueError
+            If S_alpha_all is given for a basis-independent perturbation or missing for a basis-dependent one, or the
+            reference orbitals are complex (the real and imaginary forms both assume a real reference).
+        NotImplementedError
+            For an imaginary basis-dependent perturbation (GIAOs): its overlap terms are not yet derived.
+        """
+        response = orbital_hessian.response
+        if response.basis_dependent != (S_alpha_all is not None):
+            raise ValueError(f"The {response.name} is {'' if response.basis_dependent else 'not '}basis dependent, "
+                             f"so S_alpha_all must {'' if response.basis_dependent else 'not '}be given.")
+        if response.imaginary and response.basis_dependent:
+            raise NotImplementedError(f"CPHF for an imaginary basis-dependent perturbation ({response.name} with "
+                                      "field-dependent orbitals) needs its overlap terms derived first.")
+        if np.iscomplexobj(mo_basis_bundle.C):
+            raise ValueError("The CPHF solver assumes real reference orbitals.")
+
+        no, nv, o, v = mo_basis_bundle.no, mo_basis_bundle.nv, mo_basis_bundle.o, mo_basis_bundle.v
+        F, ERI, eps = mo_basis_bundle.F, mo_basis_bundle.ERI, self.wfn.eps  # ERI[p, q, r, s] = <pq|rs>
+        A = orbital_hessian.A
+        F_alpha_all = np.asarray(F_alpha_all)
+        S_alpha_all = None if S_alpha_all is None else np.asarray(S_alpha_all)
+        npert = F_alpha_all.shape[0]
+
+        # One right-hand side per direction n:
+        #   B_ai = -F^alpha_ai + S^alpha_ai eps_i + sum_jk S^alpha_jk (2<ak|ij> - <ak|ji>)
+        if S_alpha_all is None:
+            B = -F_alpha_all[:, v, o]
+        else:
+            B = (-F_alpha_all[:, v, o]
+                 + oe.contract('nai,i->nai', S_alpha_all[:, v, o], eps[o])
+                 + oe.contract('njk,akij->nai', S_alpha_all[:, o, o],
+                               2 * ERI[v, o, o, o] - ERI[v, o, o, o].swapaxes(2, 3)))
+        #   sum_bj G_abij U_bj = B_ai  ->  U_ai = sum_bj (G^-1)_(ai),(bj) B_bj
+        U_vo_all = (orbital_hessian.G_inverse @ B.reshape(npert, nv * no).T).reshape(nv, no, npert)
+
+        solve_dependent_pairs = self.parameters.get('freeze_core', False) is True or orbitals == 'canonical'
+        if solve_dependent_pairs:
+            self._check_dependent_pair_gaps(mo_basis_bundle, orbitals)
+        D_oo = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1, 1)) + np.eye(no)
+        D_vv = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1, 1)) + np.eye(nv)
+        frozen, active_occupied, active_virtual = mo_basis_bundle.f_, mo_basis_bundle.o_, mo_basis_bundle.v_
+        jobs = [(U_vo_all[:, :, k], A, F, D_oo, D_vv, no, nv, o, v, frozen, active_occupied, active_virtual,
+                 response, F_alpha_all[k], None if S_alpha_all is None else S_alpha_all[k],
+                 solve_dependent_pairs, orbitals)
+                for k in range(npert)]
+        if num_processes > 1:
+            with mp.get_context('spawn').Pool(processes=num_processes) as pool:
+                return pool.starmap(_fill_orbital_response, jobs)
+        return [_fill_orbital_response(*job) for job in jobs]
+
+    def _check_dependent_pair_gaps(self, mo_basis_bundle, orbitals):
+        """Raise if a dependent pair kept in the orbital response is (nearly) degenerate.
+
+        Parameters
+        ----------
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        orbitals : {'non-canonical', 'canonical'}
+            Canonical orbitals keep every occupied-occupied and virtual-virtual pair; non-canonical orbitals keep only
+            the pairs between the frozen-core and active occupied blocks.
+
+        Raises
+        ------
+        ValueError
+            If a kept pair is closer in energy than DEGENERACY_THRESHOLD: its response is undefined for an exact
+            degeneracy and, near one, too large for the rounding in the second derivatives to cancel.
+        """
+        block = np.zeros(mo_basis_bundle.nbf, dtype=int)
+        for label, orbital_block in enumerate((mo_basis_bundle.f_, mo_basis_bundle.o_, mo_basis_bundle.v_)):
+            block[orbital_block] = label
+        for space, name in ((mo_basis_bundle.o, 'occupied'), (mo_basis_bundle.v, 'virtual')):
+            eps, labels = self.wfn.eps[space], block[space]
+            kept = ~np.eye(len(eps), dtype=bool)
+            if orbitals == 'non-canonical':
+                kept &= labels.reshape(-1, 1) != labels.reshape(1, -1)
+            gaps = np.abs(eps.reshape(-1, 1) - eps.reshape(1, -1))
+            if np.any(gaps[kept] < DEGENERACY_THRESHOLD):
+                raise ValueError(f"Two {name} orbitals are {np.min(gaps[kept]):.1e} E_h apart, below the "
+                                 f"degeneracy threshold {DEGENERACY_THRESHOLD:.0e}: their {orbitals} response is not "
+                                 "defined. Use orbitals='non-canonical'.")
+
+    def _skeleton_derivatives(self, mo_basis_bundle, key, atom=None, origin=None):
+        """Derivatives of the Hamiltonian with the MO coefficients held fixed, for the three directions of a perturbation.
+
+        Parameters
+        ----------
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        key : str
+            A key of perturbations.ORBITAL_RESPONSE.
+        atom : int, optional
+            The atom, for the per-atom perturbations 'geom' and 'P_nuc'.
+        origin : array_like, shape (3,), optional
+            Gauge origin of the magnetic dipole (bohr), for 'F_mag'. Default: the coordinate origin, as hamiltonian.py.
+
+        Returns
+        -------
+        types.SimpleNamespace
+            ``response``, the perturbations.OrbitalResponse; ``F``, shape (3, nbf, nbf), the skeleton Fock derivative,
+            dH/d alpha in the MO basis (its imaginary part for an imaginary perturbation); and, for a basis-dependent
+            perturbation, ``h`` (one-electron part of F), ``S`` (overlap), ``ERI`` (list of three <pq|rs>^alpha), and
+            ``half_S`` (<d p/d alpha|q>, Psi4's 'LEFT' half-derivative overlap, the derivative on the bra). These
+            are None otherwise.
 
         Notes
         -----
-        Phase-space CPHF (future): the phase-space approach uses a
-        momentum-weighted CPHF kernel ``G_ps`` and a differently constructed
-        ``B_all``.  Pass those objects here; the solve structure is identical.
+        The signs are those of hamiltonian.py: dH/dE = -mu (Psi4's ao_dipole, which carries the electron charge);
+        Im dH/dB = +(1/2)(L + eps R_O nabla), with L Psi4's ao_angular_momentum, = -<r x nabla>; Im dH/dA = -nabla;
+        Im dH/dP_A = -Gamma_A / M_A.
         """
-        npert = B_all.shape[1]
+        if key not in ORBITAL_RESPONSE:
+            raise ValueError(f"No skeleton derivatives for {key!r}.")
+        response = ORBITAL_RESPONSE[key]
+        if (atom is None) == (key in ('geom', 'P_nuc')):
+            raise ValueError(f"The {response.name} {'needs' if atom is None else 'takes no'} atom.")
+        if origin is not None and key != 'F_mag':
+            raise ValueError(f"A gauge origin applies only to the magnetic field, not the {response.name}.")
+        C, o = mo_basis_bundle.C, mo_basis_bundle.o
 
-        # Vectorized OV solve: single batched dgemm for all npert directions.
-        U_ov_all = (G @ B_all).reshape(nv, no, npert)
+        def to_mo(X):
+            return oe.contract('mp,mn,nq->pq', C, X, C)
 
-        freeze_core = self.parameters.get('freeze_core', False)
-        do_dep = (h_dep_all is not None and
-                  (freeze_core is True or orbitals == 'canonical'))
+        skeleton = SimpleNamespace(response=response, h=None, S=None, ERI=None, half_S=None)
+        if key == 'geom':
+            mints, C_p4 = mo_basis_bundle.mints, mo_basis_bundle.C_p4
+            T = mints.mo_oei_deriv1('KINETIC', atom, C_p4, C_p4)
+            V = mints.mo_oei_deriv1('POTENTIAL', atom, C_p4, C_p4)
+            S = mints.mo_oei_deriv1('OVERLAP', atom, C_p4, C_p4)
+            ERI = mints.mo_tei_deriv1(atom, C_p4, C_p4, C_p4, C_p4)
+            half_S = mints.mo_overlap_half_deriv1('LEFT', atom, C_p4, C_p4)
+            skeleton.h = np.array([T[a].np + V[a].np for a in range(3)])
+            skeleton.S = np.array([S[a].np for a in range(3)])
+            skeleton.ERI = [ERI[a].np.swapaxes(1, 2) for a in range(3)]  # (pr|qs) -> <pq|rs>
+            skeleton.half_S = np.array([half_S[a].np for a in range(3)])
+            #   F^alpha_pq = h^alpha_pq + sum_i (2<pi|qi>^alpha - <pi|iq>^alpha)
+            skeleton.F = np.array([skeleton.h[a]
+                                   + oe.contract('piqi->pq', 2 * g[:, o, :, o] - g.swapaxes(2, 3)[:, o, :, o])
+                                   for a, g in enumerate(skeleton.ERI)])
+        elif key == 'F_el':
+            dipole = mo_basis_bundle.mints.ao_dipole()
+            #   F^E_beta_pq = -mu_pq,beta
+            skeleton.F = np.array([to_mo(-dipole[a].np) for a in range(3)])
+        elif key == 'F_mag':
+            R_O = np.zeros(3) if origin is None else np.asarray(origin, dtype=float)
+            L = mo_basis_bundle.mints.ao_angular_momentum()
+            nabla = mo_basis_bundle.mints.ao_nabla()
+            #   Im F^B_beta_pq = (1/2) (L_beta + sum_gd eps_bgd R_O,g nabla_d)_pq
+            skeleton.F = np.array([to_mo(0.5 * (L[b].np + sum(LEVI_CIVITA[b, g, d] * R_O[g] * nabla[d].np
+                                                            for g in range(3) for d in range(3))))
+                                   for b in range(3)])
+        elif key == 'F_mom':
+            nabla = mo_basis_bundle.mints.ao_nabla()
+            #   Im F^A_alpha_pq = -nabla_pq,alpha
+            skeleton.F = np.array([to_mo(-nabla[a].np) for a in range(3)])
+        elif key == 'P_nuc':
+            # Gamma at P = 0; built once, since the grid is the expensive part.
+            if getattr(self, 'phase_space_coupling', None) is None:
+                self.phase_space_coupling = compute_phase_space_coupling(self.parameters, self.H.molecule,
+                                                                         self.H.basis_set, self.H.S)
+            coupling = self.phase_space_coupling
+            #   Im F^P_lambda,alpha_pq = -Gamma_lambda,alpha,pq / M_lambda
+            skeleton.F = np.array([to_mo(-coupling.Gamma[atom, a] / coupling.masses[atom]) for a in range(3)])
+        return skeleton
 
-        D_oo = (self.wfn.eps[o] - self.wfn.eps[o].reshape(-1, 1)) + np.eye(no)
-        D_vv = (self.wfn.eps[v] - self.wfn.eps[v].reshape(-1, 1)) + np.eye(nv)
-
-        args_list = [
-            (U_ov_all[:, :, k],
-             A, F, D_oo, D_vv,
-             nbf, no, nv, o, v, f_, o_, v_,
-             ov_sign,
-             S_all[k] if S_all is not None else None,
-             h_dep_all[k] if h_dep_all is not None else None,
-             dep_sign, do_dep, orbitals, dtype)
-            for k in range(npert)
-        ]
-
-        if num_processes > 1:
-            ctx = mp.get_context('spawn')
-            with ctx.Pool(processes=num_processes) as pool:
-                U_list = pool.starmap(_cphf_fill_U, args_list)
-        else:
-            U_list = [_cphf_fill_U(*args) for args in args_list]
-
-        return U_list
-
-    def _build_cphf_A(self, ERI, F, no, nv, o, v, sign=1):
-        """Build the CPHF A matrix and its inverted ov-block kernel G.
+    def _fock_derivative(self, mo_basis_bundle, orbital_hessian, U, F_alpha, S_alpha=None):
+        """Total derivative of the MO Fock matrix along one direction, from its CPHF response.
 
         Parameters
         ----------
-        ERI : ndarray
-            Two-electron repulsion integrals in the MO basis (Dirac notation).
-        F : ndarray
-            Fock matrix in the MO basis.
-        no : int
-            Number of occupied orbitals.
-        nv : int
-            Number of virtual orbitals.
-        o : slice
-            Occupied orbital slice.
-        v : slice
-            Virtual orbital slice.
-        sign : {+1, -1}, optional
-            Sign of the exchange-like term in A.  Use ``+1`` (default) for
-            real perturbations (nuclear displacement, length-gauge electric
-            field) and ``-1`` for imaginary perturbations (magnetic field,
-            velocity-gauge electric field).
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        orbital_hessian : types.SimpleNamespace
+            From _build_orbital_hessian, for the perturbation U responds to.
+        U : ndarray, shape (nbf, nbf)
+            CPHF response from _solve_cphf (imaginary part for an imaginary perturbation).
+        F_alpha : ndarray, shape (nbf, nbf)
+            Skeleton Fock derivative from _skeleton_derivatives.
+        S_alpha : ndarray, shape (nbf, nbf), optional
+            Skeleton overlap derivative; required for a basis-dependent perturbation.
 
         Returns
         -------
-        A : ndarray, shape (nbf, nbf, nbf, nbf)
-            The full CPHF A matrix.
-        G : ndarray, shape (nv*no, nv*no)
-            Inverted ov-block kernel used to solve the independent-pair
-            CPHF equations.
+        ndarray, shape (nbf, nbf)
+            dF_pq/d alpha (imaginary part for an imaginary perturbation). The occupied-virtual blocks are zero: the CPHF
+            equations are dF_ai/d alpha = 0.
+
+        Raises
+        ------
+        ValueError
+            If S_alpha is given for a basis-independent perturbation or missing for a basis-dependent one.
+        NotImplementedError
+            For an imaginary basis-dependent perturbation (GIAOs): its overlap terms are not yet derived.
+
+        Notes
+        -----
+        dF_pq = F^alpha_pq + U_pq eps_p + U*_qp eps_q + sum_rk [U*_rk (2<pr|qk> - <pr|kq>) + U_rk (2<pk|qr> - <pk|rq>)],
+        k occupied. With orthonormality the occupied part of the sum over r becomes -(1/2) sum S^alpha_mn A'_imjn, and
+        the virtual part sum_em U_em A_iejm, which is the form evaluated here.
         """
-        # Closed-shell Coulomb-minus-exchange combination (2J - K) in Dirac order.
-        J_K = 2 * ERI - ERI.swapaxes(2, 3)
-        # CPHF A-tensor (orbital Hessian off-diagonal).  The exchange-like term
-        # carries 'sign': +1 for real perturbations, -1 for imaginary ones, which
-        # is what distinguishes the nuclear/length-gauge kernel from the
-        # magnetic/velocity-gauge kernel.
-        A = sign * J_K + J_K.swapaxes(1, 3)
-        A = A.swapaxes(1, 2)
-        # Independent-pair (virtual-occupied) kernel: orbital-energy difference
-        # (eps_a - eps_i) on the diagonal plus the A[v,o,v,o] coupling block.
-        G = (oe.contract('ab,ij,aibj->aibj', np.eye(nv), np.eye(no),
-                         F[v, v].reshape(nv, 1, nv, 1) - F[o, o].reshape(1, no, 1, no))
-             + A[v, o, v, o])
-        # Pre-invert once so each perturbation's U[v,o] is a single matrix-vector solve.
-        G = np.linalg.inv(G.reshape((nv * no, nv * no)))
-        return A, G
+        response = orbital_hessian.response
+        if response.basis_dependent != (S_alpha is not None):
+            raise ValueError(f"The {response.name} is {'' if response.basis_dependent else 'not '}basis "
+                             f"dependent, so S_alpha must {'' if response.basis_dependent else 'not '}be given.")
+        if response.imaginary and response.basis_dependent:
+            raise NotImplementedError(f"The Fock derivative of an imaginary basis-dependent perturbation "
+                                      f"({response.name} with field-dependent orbitals) is not yet derived.")
+        o, v, A, eps = mo_basis_bundle.o, mo_basis_bundle.v, orbital_hessian.A, self.wfn.eps
+        # U* = +U (real) or -U (imaginary).
+        conjugate_sign = -1 if response.imaginary else +1
+        #   dF_ij = F^alpha_ij + U_ij eps_i + U*_ji eps_j + sum_em U_em A_iejm [- (1/2) sum_mn S^alpha_mn A'_imjn]
+        #   dF_ab = F^alpha_ab + U_ab eps_a + U*_ba eps_b + sum_em U_em A_aebm [- (1/2) sum_mn S^alpha_mn A'_ambn]
+        #   dF_ai = dF_ia = 0
+        # the bracketed overlap terms for a basis-dependent perturbation only.
+        dF = np.zeros((mo_basis_bundle.nbf, mo_basis_bundle.nbf), dtype=np.result_type(U, F_alpha))
+        dF[o, o] = (F_alpha[o, o] + U[o, o] * eps[o].reshape(-1, 1) + conjugate_sign * U[o, o].T * eps[o]
+                    + oe.contract('em,iejm->ij', U[v, o], A[o, v, o, o]))
+        dF[v, v] = (F_alpha[v, v] + U[v, v] * eps[v].reshape(-1, 1) + conjugate_sign * U[v, v].T * eps[v]
+                    + oe.contract('em,aebm->ab', U[v, o], A[v, v, v, o]))
+        if response.basis_dependent:
+            # Real here (the imaginary case raised above), so the orbital Hessian is A', as the overlap terms need.
+            A_prime = A
+            dF[o, o] -= 0.5 * oe.contract('mn,imjn->ij', S_alpha[o, o], A_prime[o, o, o, o])
+            dF[v, v] -= 0.5 * oe.contract('mn,ambn->ab', S_alpha[o, o], A_prime[v, o, v, o])
+        return dF
+
+    def _eri_derivative(self, mo_basis_bundle, orbital_hessian, U, ERI_alpha=None):
+        """Total derivative of the MO two-electron integrals <pq|rs> along one direction.
+
+        Parameters
+        ----------
+        mo_basis_bundle : types.SimpleNamespace
+            MO-basis quantities from _setup_mo_basis.
+        orbital_hessian : types.SimpleNamespace
+            From _build_orbital_hessian, for the perturbation U responds to.
+        U : ndarray, shape (nbf, nbf)
+            CPHF response from _solve_cphf (imaginary part for an imaginary perturbation).
+        ERI_alpha : ndarray, shape (nbf, nbf, nbf, nbf), optional
+            Skeleton derivative <pq|rs>^alpha; required for a basis-dependent perturbation.
+
+        Returns
+        -------
+        ndarray, shape (nbf, nbf, nbf, nbf)
+            d<pq|rs>/d alpha (imaginary part for an imaginary perturbation).
+
+        Notes
+        -----
+        d<pq|rs> = <pq|rs>^alpha + sum_t [U*_tp <tq|rs> + U*_tq <pt|rs> + U_tr <pq|ts> + U_ts <pq|rt>]: the bra orbitals
+        enter conjugated.
+        """
+        response = orbital_hessian.response
+        if response.basis_dependent != (ERI_alpha is not None):
+            raise ValueError(f"The {response.name} is {'' if response.basis_dependent else 'not '}basis "
+                             f"dependent, so ERI_alpha must {'' if response.basis_dependent else 'not '}be given.")
+        ERI = mo_basis_bundle.ERI  # ERI[p, q, r, s] = <pq|rs>
+        # U* = +U (real) or -U (imaginary).
+        conjugate_sign = -1 if response.imaginary else +1
+        #   d<pq|rs> = <pq|rs>^alpha + sum_t (U*_tp <tq|rs> + U*_tq <pt|rs> + U_tr <pq|ts> + U_ts <pq|rt>)
+        return ((0.0 if ERI_alpha is None else ERI_alpha)
+                + conjugate_sign * oe.contract('tp,tqrs->pqrs', U, ERI)
+                + conjugate_sign * oe.contract('tq,ptrs->pqrs', U, ERI)
+                + oe.contract('tr,pqts->pqrs', U, ERI) + oe.contract('ts,pqrt->pqrs', U, ERI))

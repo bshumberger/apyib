@@ -59,19 +59,18 @@ Typical VCD Calculation
    import apyib
 
    # 1. Analytic Hessian
-   hess = apyib.analytic_hessian.analytic_derivative(parameters)
-   Hessian = hess.compute_RHF_Hessian(orbitals='non-canonical')
+   hess = apyib.analytic_hessian.EnergyHessian(parameters)
+   Hessian = hess.compute_hessian(apyib.perturbations.HESSIAN, orbitals='non-canonical')
 
    # 2. Analytic APTs (length gauge)
-   apts = apyib.analytic_apts.analytic_derivative(parameters)
-   P_LG = apts.compute_RHF_APTs_LG(orbitals='non-canonical')
+   P_LG = hess.compute_hessian(apyib.perturbations.LENGTH_GAUGE_APT, orbitals='non-canonical')
 
-   # 3. Analytic AATs
-   aats = apyib.analytic_aats.analytic_derivative(parameters)
-   I = aats.compute_RHF_AATs(orbitals='non-canonical')
+   # 3. Analytic AATs, electronic and nuclear parts (RHF, MP2, CID, CISD)
+   aats = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.MAGNETIC_FIELD)
+   I, J = aats.compute_tensor(orbitals='non-canonical')
 
    # 4. VCD spectrum
    vcd = apyib.vcd.vcd(parameters)
    frequencies, dipole_strengths, rotational_strengths = vcd.compute_vcd_from_input(
-       Hessian, P_LG, I
+       Hessian, P_LG, I, J
    )

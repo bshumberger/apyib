@@ -52,7 +52,12 @@ print(np.conjugate(np.transpose(C)) @ H.S @ D @ H.S @ C)
 print(D - (D @ H.S @ D))
 ```
 
-## CISD AAT component cross-check (`analytic_aats.compute_CISD_AATs`)
+## CISD AAT component cross-check (`analytic_aats.compute_CISD_AATs`, since removed)
+
+Written for the removed `analytic_aats.compute_CISD_AATs`. The same components are now the block functions of
+`analytic_tensors.AnalyticTensor` (`_reference_overlap`, `_singles_reference_overlap`, `_reference_singles_overlap`,
+`_singles_singles_overlap`, `_doubles_singles_overlap`, `_singles_doubles_overlap`, `_doubles_doubles_overlap`, and the
+normalization blocks), so the accumulators below have to be adapted before the snippet can be pasted.
 
 This is an independent re-derivation of every CISD AAT component (HF, S0, 0S, SS,
 DS, SD, DD, and the normalization term). The production code writes the

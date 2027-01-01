@@ -38,24 +38,25 @@ def test_rhf_aug_cc_pvdz_vcd_with_LGOI():
     wfn = apyib.hf_wfn.hf_wfn(H)
     
     # Compute analytic Hessian.
-    analytic_derivative = apyib.analytic_hessian.analytic_derivative(parameters)
-    Hessian = analytic_derivative.compute_RHF_Hessian(orbitals = 'non-canonical')
+    Hessian = apyib.analytic_hessian.EnergyHessian(parameters).compute_hessian(
+        apyib.perturbations.HESSIAN, orbitals='non-canonical')
     
     # Compute analytic APT in the length gauge.
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    P_LG = analytic_derivative.compute_RHF_APTs_LG(orbitals= 'non-canonical')
+    P_LG = apyib.analytic_hessian.EnergyHessian(parameters).compute_hessian(
+        apyib.perturbations.LENGTH_GAUGE_APT, orbitals='non-canonical')
 
     # Compute analytic APT in the velocity gauge.
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    P_VG = analytic_derivative.compute_RHF_APTs_VG(orbitals= 'non-canonical')
+    analytic_tensor = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.VECTOR_POTENTIAL)
+    P_VG_electronic, P_VG_nuclear = analytic_tensor.compute_tensor(orbitals='non-canonical')
+    P_VG = P_VG_electronic + P_VG_nuclear
 
     # Compute the analytic AAT.
-    analytic_derivative = apyib.analytic_aats.analytic_derivative(parameters)
-    I = analytic_derivative.compute_RHF_AATs(orbitals='non-canonical')
+    analytic_tensor = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.MAGNETIC_FIELD)
+    I, J = analytic_tensor.compute_tensor(orbitals='non-canonical')
 
     # Compute VCD data from length gauge.
     vcd = apyib.vcd.vcd(parameters)
-    w, D_rr, D_pp, R_rl, R_pl, R_rl_LGOI = vcd.compute_LGOI_vcd_from_input(Hessian, P_LG, P_VG, I)
+    w, D_rr, D_pp, R_rl, R_pl, R_rl_LGOI = vcd.compute_LGOI_vcd_from_input(Hessian, P_LG, P_VG, I, J)
 
     for i in range(len(w)):
         assert(np.abs(w[i] - w_ref[::-1][i]) < 1e-1)
@@ -91,20 +92,20 @@ def test_rhf_aug_cc_pvdz_vcd():
     wfn = apyib.hf_wfn.hf_wfn(H)
         
     # Compute analytic Hessian.
-    analytic_derivative = apyib.analytic_hessian.analytic_derivative(parameters)
-    Hessian = analytic_derivative.compute_RHF_Hessian(orbitals = 'non-canonical')
+    Hessian = apyib.analytic_hessian.EnergyHessian(parameters).compute_hessian(
+        apyib.perturbations.HESSIAN, orbitals='non-canonical')
         
     # Compute analytic APT in the length gauge.
-    analytic_derivative = apyib.analytic_apts.analytic_derivative(parameters)
-    P_LG = analytic_derivative.compute_RHF_APTs_LG(orbitals= 'non-canonical')
+    P_LG = apyib.analytic_hessian.EnergyHessian(parameters).compute_hessian(
+        apyib.perturbations.LENGTH_GAUGE_APT, orbitals='non-canonical')
 
     # Compute the analytic AAT.
-    analytic_derivative = apyib.analytic_aats.analytic_derivative(parameters)
-    I = analytic_derivative.compute_RHF_AATs(orbitals='non-canonical')
+    analytic_tensor = apyib.analytic_tensors.AnalyticTensor(parameters, apyib.perturbations.MAGNETIC_FIELD)
+    I, J = analytic_tensor.compute_tensor(orbitals='non-canonical')
 
     # Compute VCD data from length gauge.
     vcd = apyib.vcd.vcd(parameters)
-    w, D_rr, R_rl = vcd.compute_vcd_from_input(Hessian, P_LG, I)
+    w, D_rr, R_rl = vcd.compute_vcd_from_input(Hessian, P_LG, I, J)
 
     for i in range(len(w)):
         assert(np.abs(w[i] - w_ref[::-1][i]) < 1e-1)

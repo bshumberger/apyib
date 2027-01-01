@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `analytic_gradient.EnergyGradient(parameters).compute_gradient(derivative)`: analytic RHF energy first derivatives,
+  the nuclear gradient (`NUCLEAR_GRADIENT`) and the dipole moment (new `DIPOLE_MOMENT`), nuclear parts included;
+  imaginary perturbations return their nuclear part, zero at zero field and momentum.
+- test_033 compares the canonical CID and CISD AAT and VG APT on H2O2, which has no symmetry, against the LU
+  finite difference at a step of 1e-6.
+
+- `EnergyHessian.compute_hessian` takes imaginary perturbations: the momentum Hessian (`MOMENTUM_HESSIAN`) and the
+  phase-space AAT (`PHASE_SPACE_AAT`), nuclear parts included; a real and an imaginary perturbation return the
+  nuclear part, the electronic part vanishing. GIAOs and pairs needing the diamagnetic terms raise.
+
+- `analytic_hessian.EnergyHessian(parameters).compute_hessian(derivative, orbitals)`: analytic RHF second
+  derivatives for any real pair of nuclear displacements and electric fields, taking the same
+  `EnergyDerivative` as `fin_diff.compute_energy_derivative` (`HESSIAN`, `LENGTH_GAUGE_APT`, or e.g.
+  the polarizability). Covered by `test_034_energy_hessian.py`.
+- The CPHF solver raises when a dependent pair it solves (every occupied-occupied and
+  virtual-virtual pair for canonical orbitals) is closer in energy than 1e-5 E_h, where the
+  canonical response is undefined or too large for the second derivatives to stay accurate.
+- `analytic_tensors.AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals, gauge)`:
+  analytic RHF, MP2, CID, and CISD AAT (common or distributed origin) and VG APT, returning
+  electronic and nuclear parts, like `FiniteDifferenceTensor`. Covered by
+  `test_033_analytic_tensors.py`.
+- `vcd.compute_distributed_origin_term(geom, APT)`: (1/4) eps Y P, referring a
+  distributed-origin AAT to the coordinate origin (Stephens 1987, Eq. 26).
+- `perturbations.ORBITAL_RESPONSE`: how each perturbed parameter enters the CPHF
+  equations (`OrbitalResponse`: `imaginary`, `basis_dependent`). Covered by
+  `test_032_cphf.py`.
 - Spin-orbital CCSD (`cc_wfn.py`, method `CCSD_SO`), giving energies and t
   amplitudes. Validated against Psi4 to ~1e-13 for H2O2/STO-3G and H2O/6-31G*
   with and without frozen core, and against CFOUR through the phase-invariant
@@ -45,6 +71,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   core on/off).
 
 ### Changed
+- `Hamiltonian.E_nuc` includes the nuclear magnetic moment in the magnetic field,
+  -m^n . B with m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston et al. 2024,
+  Eq. 49), when both `P_nuc` and `F_mag` are set. The finite-difference
+  phase-space AAT therefore includes its nuclear part Z/(2M) eps R (Eq. 58).
+- `vcd.compute_vcd_from_input(Hessian, APT, AAT_electronic, AAT_nuclear, gauge)`
+  and `compute_LGOI_vcd_from_input(Hessian, APT_LG, APT_VG, AAT_electronic,
+  AAT_nuclear)` take the nuclear AAT instead of building the common-origin one
+  themselves; `gauge='distributed-origin'` refers the AAT to the coordinate origin.
+- Analytic routines build their perturbation derivatives from three shared
+  builders in `analytic_base.py`: `_skeleton_derivatives` (dH/d alpha for nuclear
+  position, electric and magnetic fields, vector potential, nuclear momentum),
+  `_fock_derivative` and `_eri_derivative`. Every F^alpha is now the physical
+  dH/d alpha, so the compensating signs in the LG and VG APT contractions are
+  gone. Nuclear responses in the AATs and VG APTs are solved one atom at a time.
+  Results unchanged (140 tensors).
+- Every analytic CPHF solve (RHF/MP2/CID/CISD AATs and VG APTs, the RHF DO AAT,
+  the LG APT, both Hessians) goes through one solver,
+  `AnalyticDerivative._solve_cphf(m, kernel, F_alpha_all, S_alpha_all, orbitals)`,
+  which takes its real or imaginary form from the perturbation instead of
+  `sign` / `ov_sign` / `dep_sign` arguments. `_build_cphf_A` became
+  `_build_cphf_kernel(m, response)`. The CID and RHF DO AAT inline solves are
+  gone. Results unchanged (140 tensors to 2e-13; the canonical optimized
+  Hessian on H2O2 to 6e-11, rounding magnified by an 8e-4 orbital gap).
 - Restored `@pytest.mark.skip` markers on the slow spin-orbital AAT cases in
   `test_013_AAT_parallel.py`.
 - Finite-difference AATs and VG APTs now come from one class,
@@ -78,6 +127,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collects displaced wavefunctions. Results are bit-for-bit unchanged.
 
 ### Removed
+- `ps_analytic_hessian.py`; the momentum Hessian is `EnergyHessian(parameters).compute_hessian(MOMENTUM_HESSIAN)`.
+- `analytic_hessian.analytic_derivative.compute_RHF_Hessian`, `compute_RHF_Hessian_opt`, and the
+  `analytic_apts` module (`compute_RHF_APTs_LG`), replaced by `EnergyHessian`, which uses the faster
+  of the two Hessian formulas (about 25% faster, less memory) for every pair.
+- `analytic_aats.compute_RHF_AATs`, `compute_RHF_DO_AATs`, and
+  `analytic_apts.compute_RHF_APTs_VG`, replaced by `AnalyticTensor`.
+- `analytic_aats.compute_MP2_AATs`, `compute_CID_AATs`, `compute_CISD_AATs`, and
+  `analytic_apts.compute_MP2_APTs_VG`, `compute_CID_APTs_VG`,
+  `compute_CISD_APTs_VG`, replaced by `AnalyticTensor`, which also gives the
+  correlated AATs in the distributed origin. The emptied `analytic_aats` module
+  is removed.
 - `parallel._hessian_worker` and `parallel._apt_worker` (replaced by the general driver).
 - `parameters['hamiltonian']` and `parameters['ps_formulation']`, and the atomic-orbital phase-space formulation (`ps_ao_locality_factor(w)`),
   archived in `attic/phase_space_atomic_orbital.py`.
@@ -98,6 +158,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The minimum is now Python 3.11; CI tests 3.11 and 3.12.
 
 ### Fixed
+- The optimized RHF Hessian crashed with frozen core: it took the frozen-core two-electron
+  integrals. Frozen core has no meaning for RHF, and the result no longer depends on it.
+- `FiniteDifferenceTensor.compute_nuclear_term` measured nuclear positions from
+  the coordinate origin even when `gauge_origin` moved the magnetic origin, so the
+  electronic and nuclear parts referred to different origins. Both now use
+  `perturbations.compute_magnetic_gauge_origin`.
 - `finite_difference.compute_displaced_states` stored the total energies in a
   real array, dropping the imaginary part of a complex energy (magnetic field,
   nuclear momentum) with a ComplexWarning. The array now takes the energies'

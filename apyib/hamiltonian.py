@@ -4,6 +4,7 @@ import psi4
 import numpy as np
 import opt_einsum as oe
 from apyib.integrals import compute_nuclear_masses, compute_phase_space_coupling
+from apyib.perturbations import LEVI_CIVITA, compute_magnetic_gauge_origin
 
 class Hamiltonian(object):
     """
@@ -29,7 +30,9 @@ class Hamiltonian(object):
         T, V, S, ERI : ndarray
             AO kinetic, potential, overlap, and electron-repulsion integrals.
         E_nuc : float
-            Nuclear repulsion energy.
+            Nuclear potential energy: the nuclear repulsion, the nuclear dipole in the electric field (-mu^n . F,
+            from Psi4), and, when both P_nuc and F_mag are set, the nuclear magnetic moment in the magnetic field
+            (-m^n . B).
         mu_el : list of ndarray
             AO electric-dipole integrals (only when an electric field is set).
         mu_mag : list of complex ndarray
@@ -144,3 +147,14 @@ class Hamiltonian(object):
                 self.V = self.V - 1.0j * oe.contract('ab,abmn,a->mn', P_nuc, self.phase_space_coupling.Gamma,
                                                      np.reciprocal(M))
             self.T_nuc = oe.contract('ab,a->', P_nuc**2, np.reciprocal(2.0 * M))
+
+            # The moving nuclei carry a magnetic moment m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston et al., J. Chem.
+            # Theory Comput. 20, 7904 (2024), Eq. 49), the nuclear partner of the electronic -(1/2) L in mu_mag above,
+            # and measured from the same gauge origin R_O. In the field it adds -m^n . B to the nuclear energy, as
+            # -mu^n . F is added through nuclear_repulsion_energy. The term is bilinear in P and B, so it vanishes when
+            # either is zero; its mixed derivative is Duston's nuclear term Z_A/(2 M_A) eps R_A (Eq. 58).
+            if M_field:
+                R = np.array(self.molecule.geometry().np) - compute_magnetic_gauge_origin(parameters)
+                Z = np.array([self.molecule.Z(A) for A in range(self.molecule.natom())])
+                nuclear_magnetic_moment = oe.contract('bgd,a,ag,ad->b', LEVI_CIVITA, Z / (2.0 * M), R, P_nuc)
+                self.E_nuc -= nuclear_magnetic_moment @ np.asarray(parameters['F_mag'], dtype=float)

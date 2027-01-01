@@ -46,3 +46,14 @@ def test_field_perturbations():
     assert (vector_potential.name, vector_potential.field_key, vector_potential.overlap_prefactor) == ('VG APT', 'F_mom', 2)
     assert magnetic.compute_nuclear_term is apyib.perturbations.compute_AAT_nuclear_term
     assert vector_potential.compute_nuclear_term is apyib.perturbations.compute_VG_APT_nuclear_term
+
+
+def test_magnetic_gauge_origin():
+    # The origin moves only for the distributed origin with a gauge origin given; otherwise it is the coordinate origin.
+    origin = [0.5, -1.0, 2.0]
+    compute = apyib.perturbations.compute_magnetic_gauge_origin
+    assert np.array_equal(compute({}), np.zeros(3))
+    assert np.array_equal(compute({'magnetic_gauge_origin': 'distributed-origin'}), np.zeros(3))
+    assert np.array_equal(compute({'magnetic_gauge_origin': 'common-origin', 'gauge_origin': origin}), np.zeros(3))
+    assert np.array_equal(compute({'magnetic_gauge_origin': 'distributed-origin', 'gauge_origin': origin}),
+                          np.array(origin))

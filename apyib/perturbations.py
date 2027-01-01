@@ -20,6 +20,74 @@ PERTURBED_PARAMETERS = {'geom': 'nuclear position',
 PER_ATOM_PARAMETERS = frozenset({'geom', 'P_nuc'})
 
 
+@dataclass(frozen=True)
+class OrbitalResponse:
+    """How a perturbation enters the coupled-perturbed Hartree-Fock (CPHF) equations.
+
+    Attributes
+    ----------
+    name : str
+        The physical perturbation, used in error messages.
+    imaginary : bool
+        Whether the derivative of the Hamiltonian, dH/d alpha, is purely imaginary (magnetic field, vector potential,
+        nuclear momentum) rather than real (nuclear position, electric field). For a real reference the orbital
+        response is then purely imaginary as well, U* = -U.
+    basis_dependent : bool
+        Whether the atomic orbitals depend on the perturbation, so that the skeleton overlap derivative S^alpha (and
+        the skeleton two-electron derivatives in F^alpha) enter. True for nuclear displacements. For a magnetic field
+        it is a choice: true for field-dependent (GIAO) orbitals, false for field-independent ones.
+
+    Notes
+    -----
+    The general CPHF equation couples U and U*:
+
+        sum_bj G_abij U_bj + sum_bj (2<ab|ij> - <ab|ji>) U*_bj = B_ai,
+        G_abij = (eps_b - eps_j) delta_ab delta_ij + 2<aj|ib> - <aj|bi>,
+        B_ai = -F^alpha_ai + S^alpha_ai eps_i + sum_jk S^alpha_jk (2<ak|ij> - <ak|ji>),
+
+    with orthonormality U*_pq + U_qp + S^alpha_pq = 0. A real perturbation (U* = U) adds the two couplings, giving the
+    orbital Hessian A'; an imaginary one (U* = -U) subtracts them, giving A''. For an imaginary perturbation the
+    solver works with the imaginary parts of F^alpha and U, which are real matrices.
+    """
+    name: str
+    imaginary: bool
+    basis_dependent: bool
+
+
+# How each perturbed parameter enters the CPHF equations, keyed like PERTURBED_PARAMETERS. The magnetic field is listed
+# with field-independent orbitals (common gauge); GIAOs would be dataclasses.replace(..., basis_dependent=True).
+ORBITAL_RESPONSE = {'geom': OrbitalResponse('nuclear position', imaginary=False, basis_dependent=True),
+                    'F_el': OrbitalResponse('electric field', imaginary=False, basis_dependent=False),
+                    'F_mag': OrbitalResponse('magnetic field', imaginary=True, basis_dependent=False),
+                    'F_mom': OrbitalResponse('vector potential (momentum field)', imaginary=True,
+                                             basis_dependent=False),
+                    'P_nuc': OrbitalResponse('nuclear momentum', imaginary=True, basis_dependent=False)}
+
+
+def compute_magnetic_gauge_origin(parameters):
+    """Return the magnetic gauge origin R_O the Hamiltonian uses, in bohr.
+
+    Parameters
+    ----------
+    parameters : dict
+        Calculation parameters.
+
+    Returns
+    -------
+    R_O : ndarray, shape (3,)
+        parameters['gauge_origin'] when parameters['magnetic_gauge_origin'] is 'distributed-origin' and a gauge origin
+        is given; the coordinate origin otherwise.
+
+    Notes
+    -----
+    The one place the rule is written, so the electronic magnetic operator and every nuclear term measured from the
+    gauge origin (the nuclear AAT, the nuclear magnetic moment) use the same R_O.
+    """
+    if parameters.get('magnetic_gauge_origin') == 'distributed-origin' and parameters.get('gauge_origin') is not None:
+        return np.asarray(parameters['gauge_origin'], dtype=float)
+    return np.zeros(3)
+
+
 def compute_AAT_nuclear_term(geom, Z):
     """Compute the nuclear contribution to the atomic axial tensor.
 
@@ -37,8 +105,10 @@ def compute_AAT_nuclear_term(geom, Z):
 
     Notes
     -----
-    The imaginary part of the nuclear term in the AAT definition, sum_gamma epsilon R i Z / (4 hbar), in atomic units
-    (lgoi_hf_vcd/theory.tex, line 54). It depends on the gauge origin through R, as the electronic part does.
+    The imaginary part of the nuclear term in the AAT definition, sum_gamma epsilon R i Z e / (4 hbar), in atomic units
+    (Stephens, J. Phys. Chem. 89, 748 (1985); Amos, Jalkanen, and Stephens, J. Phys. Chem. 92, 5571 (1988), Eq. 15,
+    written there in Gaussian units as i / (4 hbar c)). It depends on the gauge origin through R, as the electronic
+    part does.
     """
     natom = len(Z)
     J = np.einsum('abg,lg,l->lab', LEVI_CIVITA, np.asarray(geom, dtype=float), np.asarray(Z, dtype=float)) / 4
@@ -62,7 +132,8 @@ def compute_VG_APT_nuclear_term(geom, Z):
 
     Notes
     -----
-    The nuclear term Z e delta in the VG APT definition, in atomic units (lgoi_hf_vcd/theory.tex, line 117).
+    The nuclear term Z e delta in the VG APT definition, in atomic units (Amos, Jalkanen, and Stephens, J. Phys. Chem.
+    92, 5571 (1988), Eq. 3).
     """
     return np.kron(np.asarray(Z, dtype=float).reshape(-1, 1), np.eye(3))
 
@@ -79,8 +150,9 @@ class FieldPerturbation:
         Key of the field strengths in the parameters dictionary; hamiltonian.py applies the operator for this key.
     overlap_prefactor : float
         Constant multiplying the imaginary part of the derivative overlap < dPsi/dR | dPsi/dF > in the tensor
-        definition: 1 for the AAT (theory.tex, line 51), 2 for the VG APT, whose definition carries -2 i e hbar / m
-        (theory.tex, line 117) because it starts from the derivative of an expectation value.
+        definition: 1 for the AAT, 2 for the VG APT, whose definition carries -2 i e hbar / m because it starts from
+        the derivative of an expectation value (Amos, Jalkanen, and Stephens, J. Phys. Chem. 92, 5571 (1988), Eqs. 15
+        and 14).
     compute_nuclear_term : callable
         Function of (geom, Z) returning the nuclear part of the tensor, shape (3 * natom, 3).
 
@@ -134,6 +206,9 @@ class EnergyDerivative:
 
 # dE/dR [E_h / a_0], indexed by Cartesian coordinate 0 ... 3*natom-1.
 NUCLEAR_GRADIENT = EnergyDerivative(name='nuclear gradient', stepped_parameters=('geom',), sign=+1)
+
+# mu = -dE/dF, the dipole moment [e a_0], indexed by field direction.
+DIPOLE_MOMENT = EnergyDerivative(name='dipole moment', stepped_parameters=('F_el',), sign=-1)
 
 # dE/dH, indexed by field direction.
 MAGNETIC_FIELD_GRADIENT = EnergyDerivative(name='magnetic field gradient', stepped_parameters=('F_mag',), sign=+1)

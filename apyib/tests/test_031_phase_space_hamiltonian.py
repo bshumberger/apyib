@@ -74,6 +74,27 @@ def test_zero_momentum():
     assert not hasattr(H_ref, 'T_nuc')
 
 
+def test_nuclear_magnetic_moment_energy():
+    # -m^n . B with m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston et al. 2024, Eq. 49). Only P_{H1,z} = 0.2 and
+    # B_x = 0.01: (R x P)_x = R_y P_z - R_z P_y = 0.2 R_y, so E_nuc gains -(1/(2 M_H)) (0.2 R_y) 0.01.
+    P_nuc = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.2], [0.0, 0.0, 0.0]]
+    field_only = apyib.hamiltonian.Hamiltonian(dict(_parameters(), F_mag=[0.01, 0.0, 0.0]))
+    momentum_only = apyib.hamiltonian.Hamiltonian(_parameters(P_nuc))
+    both = apyib.hamiltonian.Hamiltonian(dict(_parameters(P_nuc), F_mag=[0.01, 0.0, 0.0]))
+    R_y = both.molecule.geometry().np[1, 1]
+    assert abs(R_y) > 0.5
+    expected = -0.2 * R_y * 0.01 / (2 * _M_H)
+    # Absolute tolerance: the difference of two E_nuc near 8 carries ~1e-15 rounding.
+    assert np.isclose(both.E_nuc - field_only.E_nuc, expected, rtol=0, atol=1e-13)
+    # Either perturbation alone leaves the nuclear energy as it was.
+    assert field_only.E_nuc == momentum_only.E_nuc
+    # The moment is measured from the gauge origin: with the origin on H1, H1 carries none.
+    on_H1 = apyib.hamiltonian.Hamiltonian(dict(_parameters(P_nuc), F_mag=[0.01, 0.0, 0.0],
+                                               magnetic_gauge_origin='distributed-origin',
+                                               gauge_origin=list(both.molecule.geometry().np[1])))
+    assert np.isclose(on_H1.E_nuc, field_only.E_nuc, rtol=0, atol=1e-14)
+
+
 def test_coupling_is_antisymmetric(coupling):
     # Gamma'_A and Gamma''_A are anti-Hermitian (Eq. 33 and the text after it); in a real AO basis, antisymmetric.
     for Gamma in (coupling.Gamma_translation, coupling.Gamma_rotation, coupling.Gamma):
