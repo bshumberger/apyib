@@ -41,9 +41,9 @@ def _phase_space_parameters(freeze_core=False, **changes):
 
 
 def _general_second_derivative(o, eps, ERI, U_x, U_y, F_x, F_y, S_x, S_y, h_xy, S_xy, ERI_xy):
-    # eq:d2E_general of general_hessian_theory.tex in complex arithmetic, for canonical reference orbitals, written term
-    # by term with the bra-side U* and ket-side U kept separate; it assumes nothing about whether the perturbations are
-    # real or imaginary. ERI[p, q, r, s] = <pq|rs>, real; U, F, S complex (nbf, nbf).
+    # The general second derivative in complex arithmetic, for canonical reference orbitals, written term by term with
+    # the bra-side U* and ket-side U kept separate; it assumes nothing about whether the perturbations are real or
+    # imaginary. ERI[p, q, r, s] = <pq|rs>, real; U, F, S complex (nbf, nbf).
     e_o = eps[o]
     d2E = 2 * np.trace(h_xy) + np.einsum('ijij->', 2 * ERI_xy - ERI_xy.swapaxes(2, 3)) - 2 * np.sum(e_o * np.diag(S_xy))
     UU = U_x[:, o].conj() * U_y[:, o] + U_y[:, o].conj() * U_x[:, o]
@@ -125,8 +125,8 @@ def test_polarizability_against_finite_difference():
 
 @pytest.mark.parametrize('imaginary', [False, True])
 def test_element_matches_the_general_formula(imaginary):
-    # The element routine, built on eta and the coupling J, against eq:d2E_general written term by term in complex
-    # arithmetic, for random basis-dependent responses. The imaginary case is the GIAO form, which no Psi4 integral
+    # The element routine, built on eta and the orbital Hessian A, against the general formula written term by term in
+    # complex arithmetic, for random basis-dependent responses. The imaginary case is the GIAO form, which no Psi4 integral
     # reaches yet: Im S antisymmetric, Im U_pq = Im U_qp - Im S_pq. The real case: S symmetric, U_pq = -U_qp - S_pq.
     rng = np.random.default_rng(7)
     nbf, no = 7, 3
@@ -149,12 +149,14 @@ def test_element_matches_the_general_formula(imaginary):
     h_xy, S_xy = rng.normal(size=(no, no)), rng.normal(size=(no, no))
     h_xy, S_xy = h_xy + h_xy.T, S_xy + S_xy.T
     ERI_xy = _random_integrals(rng, no)
+    # A in its real-orbital form, built independently of the module's: A'' = <pq|ji> - <pj|qi>,
+    # A' = 4<pq|ij> - <pq|ji> - <pj|qi>.
     if imaginary:
-        J = g[:, :, o, o].swapaxes(2, 3) - g[:, o, :, o].transpose(0, 2, 3, 1)
+        A = g[:, :, o, o].swapaxes(2, 3) - g[:, o, :, o].transpose(0, 2, 3, 1)
     else:
-        J = 4 * g[:, :, o, o] - g[:, :, o, o].swapaxes(2, 3) - g[:, o, :, o].transpose(0, 2, 3, 1)
-    coupled_y = np.einsum('qj,pqij->pi', U_y[:, o], J)
-    element = EnergyHessian._second_derivative_element(o, eps, U_x, U_y, F_x, F_y, S_x, S_y, coupled_y, h_xy, S_xy,
+        A = 4 * g[:, :, o, o] - g[:, :, o, o].swapaxes(2, 3) - g[:, o, :, o].transpose(0, 2, 3, 1)
+    A_U_y = np.einsum('qj,pqij->pi', U_y[:, o], A)
+    element = EnergyHessian._second_derivative_element(o, eps, U_x, U_y, F_x, F_y, S_x, S_y, A_U_y, h_xy, S_xy,
                                                        ERI_xy)
     phase = 1j if imaginary else 1
     expected = _general_second_derivative(o, eps, g, phase * U_x, phase * U_y, phase * F_x, phase * F_y, phase * S_x,
@@ -242,7 +244,7 @@ def test_phase_space_nuclear_terms_by_hand():
 @pytest.mark.parametrize('pair', [('geom', 'F_mag'), ('F_el', 'F_mag'), ('geom', 'F_mom'), ('F_mom', 'F_el'),
                                   ('geom', 'P_nuc'), ('P_nuc', 'F_el')])
 def test_real_and_imaginary_pairs_are_zero(pair):
-    # eq:d2E_real_imaginary: the electronic part vanishes, and at zero field and momentum so does the nuclear part.
+    # Real x imaginary: the electronic part vanishes, and at zero field and momentum so does the nuclear part.
     derivative = EnergyDerivative(name='real and imaginary', stepped_parameters=pair, sign=+1)
     result = EnergyHessian(_phase_space_parameters()).compute_hessian(derivative)
     sizes = tuple(9 if key in ('geom', 'P_nuc') else 3 for key in pair)
@@ -251,7 +253,7 @@ def test_real_and_imaginary_pairs_are_zero(pair):
 
 
 def test_real_and_imaginary_electronic_terms_cancel():
-    # The shortcut above rests on the term-by-term cancellation of eq:d2E_general; here the full formula is evaluated
+    # The shortcut above rests on the term-by-term cancellation of the general formula; here it is evaluated
     # with the code's own responses for a nuclear displacement (basis dependent) and a magnetic field. The skeleton
     # second derivatives on the diagonal vanish for any orbitals (imaginary derivatives of real quantities), so they
     # are set to zero.

@@ -10,10 +10,10 @@ from apyib.integrals import compute_nuclear_masses
 from apyib.perturbations import (EnergyDerivative, LEVI_CIVITA, ORBITAL_RESPONSE, PER_ATOM_PARAMETERS,
                                  compute_magnetic_gauge_origin)
 
-# Pairs of imaginary perturbations whose skeleton second derivative contains a term the Hamiltonian of hamiltonian.py
-# leaves out, so an analytic value would describe a different Hamiltonian from the finite-difference one: the
-# diamagnetic terms, quadratic in the magnetic field and the vector potential, and the coupling of Gamma to the vector
-# potential, which is not derived (general_hessian_theory.tex, One-Electron Skeleton Derivatives).
+# Pairs of imaginary perturbations whose skeleton second derivative h^{xy} comes from a term the Hamiltonian of
+# hamiltonian.py leaves out, so an analytic value would describe a different Hamiltonian from the finite-difference
+# one: the diamagnetic terms, quadratic in the magnetic field and the vector potential, and the coupling of Gamma to
+# the vector potential, which is not derived.
 OMITTED_SKELETON_PAIRS = {frozenset({'F_mag'}): 'the diamagnetic term (1/8)|H x r|^2',
                           frozenset({'F_mom'}): 'the diamagnetic term (1/2)|A|^2',
                           frozenset({'F_mag', 'F_mom'}): 'the diamagnetic cross term A.(H x r)/2',
@@ -44,15 +44,14 @@ class EnergyHessian(AnalyticDerivative):
     the nuclear repulsion for the Hessian, -mu^n.F for the APT, P^2/2M for the momentum Hessian, -m^n.B for the
     phase-space AAT.
 
-    The pairs follow general_hessian_theory.tex, Sec. 1.2. Two real perturbations (nuclear position, electric field)
-    and two imaginary ones (nuclear momentum, magnetic field) share one formula, written in real arithmetic, with the
-    imaginary parts of U, F and S for an imaginary pair; only the coupling of the responses on different occupied
-    orbitals differs, 4<pq|ij> - <pq|ji> - <pj|qi> for a real pair (eq:d2E_real) and <pq|ji> - <pj|qi> for an imaginary
-    pair (eq:d2E_imaginary). The formula keeps the overlap and two-electron terms, so it holds whether or not either
-    perturbation is basis dependent; GIAOs would enter through those terms, but Psi4 has no GIAO integrals, so they
-    raise. For a real and an imaginary perturbation the electronic part vanishes identically (eq:d2E_real_imaginary)
-    and only the nuclear part remains. The energy of an RHF wavefunction does not depend on a frozen core, so neither
-    does this result.
+    Two real perturbations (nuclear position, electric field) and two imaginary ones (nuclear momentum, magnetic field)
+    share one formula, written in real arithmetic, with the imaginary parts of U, F and S for an imaginary pair. Only
+    the orbital Hessian coupling the two responses differs: A' for a real pair and A'' for an imaginary pair, the CPHF
+    orbital Hessians with the virtual index pair extended to all orbitals. The formula keeps the overlap and
+    two-electron terms, so it holds whether or not either perturbation is basis dependent; GIAOs would enter through
+    those terms, but Psi4 has no GIAO integrals, so they raise. For a real and an imaginary perturbation every
+    electronic term pairs with its negative, so only the nuclear part remains. The energy of an RHF wavefunction does
+    not depend on a frozen core, so neither does this result.
     """
 
     def compute_hessian(self, derivative, orbitals='non-canonical'):
@@ -100,23 +99,28 @@ class EnergyHessian(AnalyticDerivative):
 
         imaginary_x, imaginary_y = ORBITAL_RESPONSE[key_x].imaginary, ORBITAL_RESPONSE[key_y].imaginary
         if imaginary_x != imaginary_y:
-            # eq:d2E_real_imaginary: every electronic term pairs with its negative, whatever the basis dependence.
+            # Real x imaginary: every electronic term pairs with its negative, whatever the basis dependence.
+            #   d2E^{xy} = d2E_nuc^{xy}
             return derivative.sign * self._nuclear_second_derivative(key_x, key_y)
 
         mo_basis_bundle = self._setup_mo_basis()
-        o, eps = mo_basis_bundle.o, self.wfn.eps
+        o, eps, ERI = mo_basis_bundle.o, self.wfn.eps, mo_basis_bundle.ERI  # ERI[p, q, r, s] = <pq|rs>
 
-        responses = {key: self._first_order_response(mo_basis_bundle, key, orbitals) for key in (key_x, key_y)}
-        response_x, response_y = responses[key_x], responses[key_y]
+        # Skeleton derivatives F^x, S^x and CPHF responses U^x, solved once when both perturbations are the same.
+        response_x = self._first_order_response(mo_basis_bundle, key_x, orbitals)
+        response_y = response_x if key_y == key_x else self._first_order_response(mo_basis_bundle, key_y, orbitals)
 
-        # J_pqij couples the responses on different occupied orbitals: 4<pq|ij> - <pq|ji> - <pj|qi> for a real pair,
-        # <pq|ji> - <pj|qi> for an imaginary one, where the bra-bra and ket-ket products change sign and the 4<pq|ij>
-        # cancels. Contracting it with each response of y once makes every element below a single product.
-        coulomb = mo_basis_bundle.ERI[:, :, o, o]                                       # <pq|ij>
-        exchange_ji = coulomb.swapaxes(2, 3)                                            # <pq|ji>
-        exchange_qi = mo_basis_bundle.ERI[:, o, :, o].swapaxes(1, 2).swapaxes(2, 3)     # <pj|qi>
-        J = exchange_ji - exchange_qi if imaginary_x else 4 * coulomb - exchange_ji - exchange_qi
-        coupled_y = [oe.contract('kl,ikjl->ij', U[:, o], J) for U in response_y.U]
+        # Orbital Hessian coupling the two responses, the CPHF A' or A'' with a, b extended to all orbitals p, q:
+        #   real:       A'_pqij  = 2<pq|ij> - <pq|ji> + 2<pj|iq> - <pj|qi>
+        #   imaginary:  A''_pqij = 2<pj|iq> - <pj|qi> - 2<pq|ij> + <pq|ji>
+        if imaginary_x:
+            A = (2 * ERI[:, o, o, :].transpose(0, 3, 2, 1) - ERI[:, o, :, o].transpose(0, 2, 3, 1)
+                 - 2 * ERI[:, :, o, o] + ERI[:, :, o, o].swapaxes(2, 3))
+        else:
+            A = (2 * ERI[:, :, o, o] - ERI[:, :, o, o].swapaxes(2, 3)
+                 + 2 * ERI[:, o, o, :].transpose(0, 3, 2, 1) - ERI[:, o, :, o].transpose(0, 2, 3, 1))
+        #   (A U^y)_pi = sum_qj A_pqij U^y_qj, once per direction y so each element below is a single product.
+        A_U_y = [oe.contract('qj,pqij->pi', U[:, o], A) for U in response_y.U]
 
         # For a symmetric pair only the upper triangle is computed, then mirrored.
         symmetric = key_x == key_y
@@ -133,7 +137,7 @@ class EnergyHessian(AnalyticDerivative):
                             continue
                         d2E[x, y] = self._second_derivative_element(
                             o, eps, response_x.U[x], response_y.U[y], response_x.F[x], response_y.F[y],
-                            response_x.S[x], response_y.S[y], coupled_y[y], skeleton.h[a, b],
+                            response_x.S[x], response_y.S[y], A_U_y[y], skeleton.h[a, b],
                             None if skeleton.S is None else skeleton.S[a, b],
                             None if skeleton.ERI is None else skeleton.ERI[a, b])
 
@@ -143,7 +147,7 @@ class EnergyHessian(AnalyticDerivative):
         return derivative.sign * d2E
 
     @staticmethod
-    def _second_derivative_element(o, eps, U_x, U_y, F_x, F_y, S_x, S_y, coupled_y, h_xy, S_xy=None, ERI_xy=None):
+    def _second_derivative_element(o, eps, U_x, U_y, F_x, F_y, S_x, S_y, A_U_y, h_xy, S_xy=None, ERI_xy=None):
         """One element of the second derivative, electronic part, for two real or two imaginary perturbations.
 
         Parameters
@@ -157,8 +161,8 @@ class EnergyHessian(AnalyticDerivative):
         F_x, F_y, S_x, S_y : ndarray, shape (nbf, nbf)
             Skeleton Fock and overlap derivatives (imaginary parts for an imaginary pair; S zero for a
             basis-independent perturbation).
-        coupled_y : ndarray, shape (nbf, no)
-            sum_qj J_pqij U_y[q, j], with the coupling J of the pair.
+        A_U_y : ndarray, shape (nbf, no)
+            (A U^y)_pi = sum_qj A_pqij U^y_qj, with the orbital Hessian A' (real pair) or A'' (imaginary pair).
         h_xy : ndarray, shape (no, no)
             Skeleton second derivative of the one-electron Hamiltonian, occupied block.
         S_xy : ndarray, shape (no, no), optional
@@ -169,32 +173,30 @@ class EnergyHessian(AnalyticDerivative):
         Returns
         -------
         float
-            2 sum_i h_ii + sum_ij (2<ij|ij> - <ij|ji>) - 2 sum_i eps_i S_ii - 2 sum_i eps_i eta_ii
-            + 4 sum_pi eps_p U_x U_y + 4 sum_pi (U_x F_y + U_y F_x) + 4 sum_pi U_x coupled_y.
+            The electronic d2E^{xy}.
 
         Notes
         -----
-        eq:d2E_real and eq:d2E_imaginary of general_hessian_theory.tex, which share this form; only J differs. With
-        U_ip = -U_pi - S_pi (real) or Im U_ip = Im U_pi + Im S_pi (imaginary), the occupied orbital-energy and overlap
-        terms combine into eta_ii = 2 sum_p (U_x,ip U_y,ip - S_x,ip S_y,ip), the same expression in both cases. Only the
-        diagonal enters, since the reference orbitals are canonical (orbital energies eps_i, not a matrix eps_ij).
+        The real and imaginary pairs share this form; only A differs. With U_ip = -U_pi - S_pi (real) or
+        Im U_ip = Im U_pi + Im S_pi (imaginary), the occupied orbital-energy and overlap terms combine into the same
+        eta_ii in both cases. Only its diagonal enters, since the reference orbitals are canonical (orbital energies
+        eps_i, not a matrix eps_ij).
         """
-        # eta_ii = 2 sum_p (U^x_ip U^y_ip - S^x_ip S^y_ip), the diagonal the canonical reference needs.
+        #   eta_ii = 2 sum_p (U^x_ip U^y_ip - S^x_ip S^y_ip)
         eta = 2 * (oe.contract('ip,ip->i', U_x[o, :], U_y[o, :]) - oe.contract('ip,ip->i', S_x[o, :], S_y[o, :]))
 
-        # Skeleton second derivative of the energy.
-        element = 2 * oe.contract('ii->', h_xy)
-        if ERI_xy is not None:
-            element += oe.contract('ijij->', 2 * ERI_xy - ERI_xy.swapaxes(2, 3))
-        if S_xy is not None:
-            element -= 2 * oe.contract('ii,i->', S_xy, eps[o])
-        # Orbital response.
-        element -= 2 * oe.contract('i,i->', eta, eps[o])
-        element += 4 * oe.contract('pi,pi->', U_x[:, o], F_y[:, o])
-        element += 4 * oe.contract('pi,pi->', U_y[:, o], F_x[:, o])
-        element += 4 * oe.contract('pi,pi,p->', U_x[:, o], U_y[:, o], eps)
-        element += 4 * oe.contract('pi,pi->', U_x[:, o], coupled_y)
-        return element
+        #   d2E^{xy} = 2 sum_i h^{xy}_ii + sum_ij (2<ij|ij>^{xy} - <ij|ji>^{xy}) - 2 sum_i eps_i S^{xy}_ii
+        #            - 2 sum_i eps_i eta_ii
+        #            + 4 sum_pi eps_p U^x_pi U^y_pi + 4 sum_pi U^x_pi F^y_pi + 4 sum_pi U^y_pi F^x_pi
+        #            + 4 sum_pi U^x_pi (A U^y)_pi
+        return (2 * oe.contract('ii->', h_xy)
+                + (0.0 if ERI_xy is None else oe.contract('ijij->', 2 * ERI_xy - ERI_xy.swapaxes(2, 3)))
+                - (0.0 if S_xy is None else 2 * oe.contract('ii,i->', S_xy, eps[o]))
+                - 2 * oe.contract('i,i->', eta, eps[o])
+                + 4 * oe.contract('pi,pi,p->', U_x[:, o], U_y[:, o], eps)
+                + 4 * oe.contract('pi,pi->', U_x[:, o], F_y[:, o])
+                + 4 * oe.contract('pi,pi->', U_y[:, o], F_x[:, o])
+                + 4 * oe.contract('pi,pi->', U_x[:, o], A_U_y))
 
     def _first_order_response(self, mo_basis_bundle, key, orbitals):
         """Skeleton derivatives and orbital response for every direction of one perturbation.
@@ -217,25 +219,20 @@ class EnergyHessian(AnalyticDerivative):
 
         Notes
         -----
-        The magnetic field is measured from the gauge origin of hamiltonian.py (perturbations.compute_magnetic_gauge_origin),
-        so the result matches a finite difference of the same Hamiltonian.
+        The magnetic field is measured from the gauge origin of hamiltonian.py
+        (perturbations.compute_magnetic_gauge_origin), so the result matches a finite difference of the same
+        Hamiltonian.
         """
+        response = ORBITAL_RESPONSE[key]
         atoms = list(mo_basis_bundle.atoms) if key in PER_ATOM_PARAMETERS else [None]
         origin = compute_magnetic_gauge_origin(self.parameters) if key == 'F_mag' else None
-        F, S = [], []
-        for atom in atoms:
-            skeleton = self._skeleton_derivatives(mo_basis_bundle, key, atom=atom, origin=origin)
-            F.extend(skeleton.F)
-            if skeleton.S is not None:
-                S.extend(skeleton.S)
-        F = np.array(F)
-        kernel = self._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE[key])
-        if ORBITAL_RESPONSE[key].basis_dependent:
-            S = np.array(S)
-            U = self._solve_cphf(mo_basis_bundle, kernel, F, S, orbitals)
-        else:
-            S = np.zeros_like(F)
-            U = self._solve_cphf(mo_basis_bundle, kernel, F, orbitals=orbitals)
+        skeletons = [self._skeleton_derivatives(mo_basis_bundle, key, atom=atom, origin=origin) for atom in atoms]
+        F = np.concatenate([skeleton.F for skeleton in skeletons])
+        S = np.concatenate([skeleton.S for skeleton in skeletons]) if response.basis_dependent else np.zeros_like(F)
+
+        #   sum_bj G_aibj U^x_bj = B^x_ai,  with B^x built from F^x (and S^x when the basis depends on x)
+        orbital_hessian = self._build_orbital_hessian(mo_basis_bundle, response)
+        U = self._solve_cphf(mo_basis_bundle, orbital_hessian, F, S if response.basis_dependent else None, orbitals)
         return SimpleNamespace(atoms=atoms, F=F, S=S, U=U)
 
     def _skeleton_second_derivatives(self, mo_basis_bundle, key_x, atom_x, key_y, atom_y):
@@ -262,31 +259,33 @@ class EnergyHessian(AnalyticDerivative):
         d2H/dR dF = -d mu/dR, and the field-field pair is zero, since the dipole operator does not depend on the field.
         The imaginary pairs computed here are zero as well: the coupling -i P.Gamma/M is linear in P (the Gamma^2 term
         is omitted), the nuclear momentum and the magnetic field enter through separate terms, and neither moves the
-        basis (general_hessian_theory.tex, One-Electron Skeleton Derivatives). For GIAOs the magnetic field would add
-        real overlap, one-electron and two-electron terms here.
+        basis. For GIAOs the magnetic field would add real overlap, one-electron and two-electron terms here.
         """
-        o, no = mo_basis_bundle.o, mo_basis_bundle.no
+        o, no, mints = mo_basis_bundle.o, mo_basis_bundle.no, mo_basis_bundle.mints
         C_occupied = mo_basis_bundle.C[:, o]
         h = np.zeros((3, 3, no, no))
         S = ERI = None
         if key_x == 'geom' and key_y == 'geom':
+            #   h^{RR'}_ij = T^{RR'}_ij + V^{RR'}_ij,   S^{RR'}_ij,
+            #   <ij|kl>^{RR'} = sum C_mu,i C_nu,j C_lambda,k C_sigma,l <mu nu|lambda sigma>^{RR'}
             C_p4 = psi4.core.Matrix.from_array(C_occupied)
-            T = mo_basis_bundle.mints.mo_oei_deriv2('KINETIC', atom_x, atom_y, C_p4, C_p4)
-            V = mo_basis_bundle.mints.mo_oei_deriv2('POTENTIAL', atom_x, atom_y, C_p4, C_p4)
-            overlap = mo_basis_bundle.mints.mo_oei_deriv2('OVERLAP', atom_x, atom_y, C_p4, C_p4)
-            repulsion = mo_basis_bundle.mints.ao_tei_deriv2(atom_x, atom_y)
+            T = mints.mo_oei_deriv2('KINETIC', atom_x, atom_y, C_p4, C_p4)
+            V = mints.mo_oei_deriv2('POTENTIAL', atom_x, atom_y, C_p4, C_p4)
+            overlap = mints.mo_oei_deriv2('OVERLAP', atom_x, atom_y, C_p4, C_p4)
+            repulsion = mints.ao_tei_deriv2(atom_x, atom_y)  # chemist (mu nu|lambda sigma)
             S = np.zeros((3, 3, no, no))
             ERI = np.zeros((3, 3, no, no, no, no))
             for a in range(3):
                 for b in range(3):
                     h[a, b] = T[3 * a + b].np + V[3 * a + b].np
                     S[a, b] = overlap[3 * a + b].np
-                    # (ij|kl) -> <ik|jl>
+                    # (ij|kl) in the MO basis, then reordered to <ik|jl>.
                     ERI[a, b] = oe.contract('mnls,mi,nj,lk,sq->ijkq', repulsion[3 * a + b].np, C_occupied, C_occupied,
                                             C_occupied, C_occupied).swapaxes(1, 2)
         elif 'geom' in (key_x, key_y) and 'F_el' in (key_x, key_y):
+            #   h^{RF}_ij = -sum C_mu,i C_nu,j (d mu_F / dR)_mu,nu
             atom = atom_x if key_x == 'geom' else atom_y
-            dipole_derivative = mo_basis_bundle.mints.ao_elec_dip_deriv1(atom)
+            dipole_derivative = mints.ao_elec_dip_deriv1(atom)
             for a in range(3):
                 for b in range(3):
                     nuclear, field = (a, b) if key_x == 'geom' else (b, a)
@@ -306,27 +305,33 @@ class EnergyHessian(AnalyticDerivative):
         Returns
         -------
         ndarray, shape (n_x, n_y)
-            The nuclear repulsion Hessian for a nuclear pair; -Z_A delta_ab for a nuclear-field pair, from
-            -mu^n.F = -sum_A Z_A R_A.F; delta_AB delta_ab / M_A for a momentum pair, from P^2/2M;
-            -Z_A/(2 M_A) eps[a, b, g] (R_A - R_O)_g for a momentum-magnetic field pair, from -m^n.B with
-            m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A (Duston et al., J. Chem. Theory Comput. 20, 7904 (2024), Eq. 49);
-            zero for every other pair, each of whose terms needs a nonzero field or momentum.
+            Rows and columns in the order of key_x and key_y; zero for every pair not listed in the comments below,
+            each of whose terms needs a nonzero field or momentum.
+
+        Notes
+        -----
+        The momentum-magnetic field term comes from -m^n.B with m^n = sum_A Z_A/(2 M_A) (R_A - R_O) x P_A
+        (Duston et al., J. Chem. Theory Comput. 20, 7904 (2024), Eq. 49).
         """
         molecule = self.H.molecule
         natom = molecule.natom()
         Z = np.array([molecule.Z(A) for A in range(natom)])
-        size = {key: 3 * natom if key in PER_ATOM_PARAMETERS else 3 for key in (key_x, key_y)}
         pair = frozenset({key_x, key_y})
         if pair == {'geom'}:
+            #   d2E_nuc / dR_Aa dR_Bb = d2/dR_Aa dR_Bb sum_{C<D} Z_C Z_D / |R_C - R_D|
             return molecule.nuclear_repulsion_energy_deriv2().np
         if pair == {'P_nuc'}:
+            #   d2E_nuc / dP_Aa dP_Bb = delta_AB delta_ab / M_A,   from sum_A P_A^2 / 2M_A
             return np.diag(np.repeat(np.reciprocal(compute_nuclear_masses(molecule)), 3))
         if pair == {'geom', 'F_el'}:
-            nuclear_field = -np.kron(Z.reshape(-1, 1), np.eye(3))
+            #   d2E_nuc / dR_Aa dF_b = -Z_A delta_ab,   from -mu^n.F = -sum_A Z_A R_A.F
+            per_atom_by_field = -np.kron(Z.reshape(-1, 1), np.eye(3))
         elif pair == {'P_nuc', 'F_mag'}:
+            #   d2E_nuc / dP_Aa dB_b = -Z_A/(2 M_A) sum_g eps_abg (R_A - R_O)_g,   from -m^n.B
             M = compute_nuclear_masses(molecule)
             R = np.array(molecule.geometry().np) - compute_magnetic_gauge_origin(self.parameters)
-            nuclear_field = -np.einsum('abg,l,lg->lab', LEVI_CIVITA, Z / (2 * M), R).reshape(3 * natom, 3)
+            per_atom_by_field = -np.einsum('abg,A,Ag->Aab', LEVI_CIVITA, Z / (2 * M), R).reshape(3 * natom, 3)
         else:
+            size = {key: 3 * natom if key in PER_ATOM_PARAMETERS else 3 for key in (key_x, key_y)}
             return np.zeros((size[key_x], size[key_y]))
-        return nuclear_field if key_x in PER_ATOM_PARAMETERS else nuclear_field.T
+        return per_atom_by_field if key_x in PER_ATOM_PARAMETERS else per_atom_by_field.T

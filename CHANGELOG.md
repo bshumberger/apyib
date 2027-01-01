@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- test_033 compares the canonical CID and CISD AAT and VG APT on H2O2, which has no symmetry, against the LU
+  finite difference at a step of 1e-6.
+
 - `EnergyHessian.compute_hessian` takes imaginary perturbations: the momentum Hessian (`MOMENTUM_HESSIAN`) and the
   phase-space AAT (`PHASE_SPACE_AAT`), nuclear parts included; a real and an imaginary perturbation return the
   nuclear part, the electronic part vanishing. GIAOs and pairs needing the diamagnetic terms raise.

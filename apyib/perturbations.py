@@ -39,7 +39,7 @@ class OrbitalResponse:
 
     Notes
     -----
-    The general CPHF equation (general_hessian_theory.tex, eq:cphf_general) couples U and U*:
+    The general CPHF equation couples U and U*:
 
         sum_bj G_abij U_bj + sum_bj (2<ab|ij> - <ab|ji>) U*_bj = B_ai,
         G_abij = (eps_b - eps_j) delta_ab delta_ij + 2<aj|ib> - <aj|bi>,
@@ -105,8 +105,10 @@ def compute_AAT_nuclear_term(geom, Z):
 
     Notes
     -----
-    The imaginary part of the nuclear term in the AAT definition, sum_gamma epsilon R i Z / (4 hbar), in atomic units
-    (lgoi_hf_vcd/theory.tex, line 54). It depends on the gauge origin through R, as the electronic part does.
+    The imaginary part of the nuclear term in the AAT definition, sum_gamma epsilon R i Z e / (4 hbar), in atomic units
+    (Stephens, J. Phys. Chem. 89, 748 (1985); Amos, Jalkanen, and Stephens, J. Phys. Chem. 92, 5571 (1988), Eq. 15,
+    written there in Gaussian units as i / (4 hbar c)). It depends on the gauge origin through R, as the electronic
+    part does.
     """
     natom = len(Z)
     J = np.einsum('abg,lg,l->lab', LEVI_CIVITA, np.asarray(geom, dtype=float), np.asarray(Z, dtype=float)) / 4
@@ -130,7 +132,8 @@ def compute_VG_APT_nuclear_term(geom, Z):
 
     Notes
     -----
-    The nuclear term Z e delta in the VG APT definition, in atomic units (lgoi_hf_vcd/theory.tex, line 117).
+    The nuclear term Z e delta in the VG APT definition, in atomic units (Amos, Jalkanen, and Stephens, J. Phys. Chem.
+    92, 5571 (1988), Eq. 3).
     """
     return np.kron(np.asarray(Z, dtype=float).reshape(-1, 1), np.eye(3))
 
@@ -147,8 +150,9 @@ class FieldPerturbation:
         Key of the field strengths in the parameters dictionary; hamiltonian.py applies the operator for this key.
     overlap_prefactor : float
         Constant multiplying the imaginary part of the derivative overlap < dPsi/dR | dPsi/dF > in the tensor
-        definition: 1 for the AAT (theory.tex, line 51), 2 for the VG APT, whose definition carries -2 i e hbar / m
-        (theory.tex, line 117) because it starts from the derivative of an expectation value.
+        definition: 1 for the AAT, 2 for the VG APT, whose definition carries -2 i e hbar / m because it starts from
+        the derivative of an expectation value (Amos, Jalkanen, and Stephens, J. Phys. Chem. 92, 5571 (1988), Eqs. 15
+        and 14).
     compute_nuclear_term : callable
         Function of (geom, Z) returning the nuclear part of the tensor, shape (3 * natom, 3).
 

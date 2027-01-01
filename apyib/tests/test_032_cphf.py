@@ -8,8 +8,7 @@ import apyib
 from apyib.perturbations import ORBITAL_RESPONSE, PERTURBED_PARAMETERS
 from ..data.molecules import *
 
-# The general CPHF solver against the master equation it solves
-# (~/Documents/Notes/general_hessian/general_hessian_theory.tex, eq:cphf_general):
+# The general CPHF solver against the master equation it solves:
 #
 #   sum_bj G_abij U_bj + sum_bj (2<ab|ij> - <ab|ji>) U*_bj = B_ai,
 #   G_abij = (eps_a - eps_i) delta_ab delta_ij + 2<aj|ib> - <aj|bi>,
@@ -67,7 +66,7 @@ def _magnetic_derivatives(mo_basis_bundle):
 
 
 def _master_equation_residual(derivative, mo_basis_bundle, U, F_alpha, S_alpha):
-    """B_ai minus the left-hand side of eq:cphf_general, for complex U and F^alpha."""
+    """B_ai minus the left-hand side of the master CPHF equation, for complex U and F^alpha."""
     o, v, g = mo_basis_bundle.o, mo_basis_bundle.v, mo_basis_bundle.ERI
     eps = derivative.wfn.eps
     G = 2 * g[v, o, o, v].transpose(0, 2, 3, 1) - g[v, o, v, o].transpose(0, 3, 2, 1)  # 2<aj|ib> - <aj|bi>
@@ -121,8 +120,8 @@ def test_orbital_response_table():
 def test_nuclear_response_solves_master_equation(reference, orbitals):
     derivative, mo_basis_bundle = reference
     F_alpha, S_alpha = _nuclear_derivatives(mo_basis_bundle)
-    kernel = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
-    U_all = derivative._solve_cphf(mo_basis_bundle, kernel, F_alpha, S_alpha, orbitals)
+    orbital_hessian = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
+    U_all = derivative._solve_cphf(mo_basis_bundle, orbital_hessian, F_alpha, S_alpha, orbitals)
     assert len(U_all) == 3 * mo_basis_bundle.natom
     for U, F, S in zip(U_all, F_alpha, S_alpha):
         assert np.max(np.abs(_master_equation_residual(derivative, mo_basis_bundle, U, F, S))) < 1e-10
@@ -140,8 +139,8 @@ def test_magnetic_response_solves_master_equation(reference, orbitals):
     derivative, mo_basis_bundle = reference
     f = _magnetic_derivatives(mo_basis_bundle)
     zero = np.zeros_like(f[0])
-    kernel = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['F_mag'])
-    u_all = derivative._solve_cphf(mo_basis_bundle, kernel, f, orbitals=orbitals)
+    orbital_hessian = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['F_mag'])
+    u_all = derivative._solve_cphf(mo_basis_bundle, orbital_hessian, f, orbitals=orbitals)
     for u, f_a in zip(u_all, f):
         # The solver returns the imaginary parts: U = i u for dH/dB = i f.
         assert np.max(np.abs(_master_equation_residual(derivative, mo_basis_bundle, 1j * u, 1j * f_a, zero))) < 1e-10
@@ -160,9 +159,9 @@ def test_canonical_dependent_pairs(reference):
     # orthonormality alone, U_ii = -S_ii / 2. Checked here on the diagonal and against the non-canonical choice.
     derivative, mo_basis_bundle = reference
     F_alpha, S_alpha = _nuclear_derivatives(mo_basis_bundle)
-    kernel = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
-    canonical = derivative._solve_cphf(mo_basis_bundle, kernel, F_alpha, S_alpha, 'canonical')
-    non_canonical = derivative._solve_cphf(mo_basis_bundle, kernel, F_alpha, S_alpha, 'non-canonical')
+    orbital_hessian = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
+    canonical = derivative._solve_cphf(mo_basis_bundle, orbital_hessian, F_alpha, S_alpha, 'canonical')
+    non_canonical = derivative._solve_cphf(mo_basis_bundle, orbital_hessian, F_alpha, S_alpha, 'non-canonical')
     for U_c, U_n, S in zip(canonical, non_canonical, S_alpha):
         assert np.allclose(np.diag(U_c), -0.5 * np.diag(S), atol=1e-12)
         # The independent virtual-occupied block does not depend on the choice.
@@ -191,11 +190,11 @@ def test_degenerate_dependent_pairs_raise(freeze_core):
     parameters = dict(_parameters(freeze_core), geom=NH3, basis='6-31G*')
     analytic = apyib.analytic_base.AnalyticDerivative(parameters)
     mo_basis_bundle = analytic._setup_mo_basis()
-    kernel = analytic._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['F_el'])
+    orbital_hessian = analytic._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['F_el'])
     dH_dE = analytic._skeleton_derivatives(mo_basis_bundle, 'F_el').F
     with pytest.raises(ValueError, match="Two occupied orbitals are 1.6e-07 E_h apart"):
-        analytic._solve_cphf(mo_basis_bundle, kernel, dH_dE, orbitals='canonical')
-    U = analytic._solve_cphf(mo_basis_bundle, kernel, dH_dE, orbitals='non-canonical')
+        analytic._solve_cphf(mo_basis_bundle, orbital_hessian, dH_dE, orbitals='canonical')
+    U = analytic._solve_cphf(mo_basis_bundle, orbital_hessian, dH_dE, orbitals='non-canonical')
     # The field has no overlap derivative, so non-canonical orbitals set the degenerate blocks to exactly zero.
     assert len(U) == 3
     active_occupied, active_virtual = mo_basis_bundle.o_, mo_basis_bundle.v_
@@ -208,10 +207,10 @@ def test_degenerate_dependent_pairs_raise(freeze_core):
 def test_orbital_hessian_shared_by_kind(reference):
     # A' and A'' depend only on whether the perturbation is real or imaginary.
     derivative, mo_basis_bundle = reference
-    nuclear = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
-    electric = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['F_el'])
-    magnetic = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['F_mag'])
-    assert nuclear.A is electric.A and nuclear.G is electric.G
+    nuclear = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
+    electric = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['F_el'])
+    magnetic = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['F_mag'])
+    assert nuclear.A is electric.A and nuclear.G_inverse is electric.G_inverse
     assert magnetic.A is not nuclear.A
     assert electric.response is ORBITAL_RESPONSE['F_el']
 
@@ -219,15 +218,16 @@ def test_orbital_hessian_shared_by_kind(reference):
 def test_solver_errors(reference):
     derivative, mo_basis_bundle = reference
     F_alpha, S_alpha = _nuclear_derivatives(mo_basis_bundle)
-    nuclear = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
-    electric = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['F_el'])
+    nuclear = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
+    electric = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['F_el'])
     with pytest.raises(ValueError, match='nuclear position is basis dependent'):
         derivative._solve_cphf(mo_basis_bundle, nuclear, F_alpha)
     with pytest.raises(ValueError, match='electric field is not basis dependent'):
         derivative._solve_cphf(mo_basis_bundle, electric, F_alpha, S_alpha)
     giao = dataclasses.replace(ORBITAL_RESPONSE['F_mag'], basis_dependent=True)
     with pytest.raises(NotImplementedError, match='field-dependent orbitals'):
-        derivative._solve_cphf(mo_basis_bundle, derivative._build_cphf_kernel(mo_basis_bundle, giao), F_alpha, S_alpha)
+        giao_hessian = derivative._build_orbital_hessian(mo_basis_bundle, giao)
+        derivative._solve_cphf(mo_basis_bundle, giao_hessian, F_alpha, S_alpha)
     # The real and imaginary forms both rest on a real reference.
     complex_m = SimpleNamespace(**{**vars(mo_basis_bundle), 'C': mo_basis_bundle.C.astype(complex)})
     with pytest.raises(ValueError, match='real reference orbitals'):
@@ -237,9 +237,9 @@ def test_solver_errors(reference):
 def test_parallel_fill_matches_serial(reference):
     derivative, mo_basis_bundle = reference
     F_alpha, S_alpha = _nuclear_derivatives(mo_basis_bundle)
-    kernel = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
-    serial = derivative._solve_cphf(mo_basis_bundle, kernel, F_alpha, S_alpha, 'canonical')
-    parallel = derivative._solve_cphf(mo_basis_bundle, kernel, F_alpha, S_alpha, 'canonical', num_processes=2)
+    orbital_hessian = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
+    serial = derivative._solve_cphf(mo_basis_bundle, orbital_hessian, F_alpha, S_alpha, 'canonical')
+    parallel = derivative._solve_cphf(mo_basis_bundle, orbital_hessian, F_alpha, S_alpha, 'canonical', num_processes=2)
     # Equal to rounding: the arrays sent to the workers are made contiguous, which changes the summation order.
     assert max(np.max(np.abs(a - b)) for a, b in zip(serial, parallel)) < 1e-12
 
@@ -316,18 +316,18 @@ def test_fock_derivative(reference, orbitals, key):
     # Against the complex formula _total_fock_derivative (full sum over r, no orthonormality used). Its
     # occupied-virtual block must vanish too: that is the CPHF condition dF_ai = 0.
     derivative, mo_basis_bundle = reference
-    kernel = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE[key])
+    orbital_hessian = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE[key])
     if key == 'geom':
         F_alpha, S_alpha = _nuclear_derivatives(mo_basis_bundle)
-        U_all = derivative._solve_cphf(mo_basis_bundle, kernel, F_alpha, S_alpha, orbitals)
+        U_all = derivative._solve_cphf(mo_basis_bundle, orbital_hessian, F_alpha, S_alpha, orbitals)
         cases = [(U, F, S, U, F) for U, F, S in zip(U_all, F_alpha, S_alpha)]
     else:
         f = _magnetic_derivatives(mo_basis_bundle)
-        u_all = derivative._solve_cphf(mo_basis_bundle, kernel, f, orbitals=orbitals)
+        u_all = derivative._solve_cphf(mo_basis_bundle, orbital_hessian, f, orbitals=orbitals)
         cases = [(u, f_a, None, 1j * u, 1j * f_a) for u, f_a in zip(u_all, f)]
     largest = 0.0
     for U, F, S, U_complex, F_complex in cases:
-        dF = derivative._fock_derivative(mo_basis_bundle, kernel, U, F, S)
+        dF = derivative._fock_derivative(mo_basis_bundle, orbital_hessian, U, F, S)
         largest = max(largest, np.max(np.abs(dF)))
         full = _total_fock_derivative(derivative, mo_basis_bundle, U_complex, F_complex)
         if key == 'F_mag':
@@ -353,16 +353,16 @@ def test_eri_derivative(reference, key):
     derivative, mo_basis_bundle = reference
     rng = np.random.default_rng(7)
     u = rng.standard_normal((mo_basis_bundle.nbf, mo_basis_bundle.nbf))
-    kernel = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE[key])
+    orbital_hessian = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE[key])
     g = mo_basis_bundle.ERI
     if key == 'geom':
         skeleton_ERI = derivative._skeleton_derivatives(mo_basis_bundle, 'geom', atom=0).ERI[1]
         U = u
-        built = derivative._eri_derivative(mo_basis_bundle, kernel, u, skeleton_ERI)
+        built = derivative._eri_derivative(mo_basis_bundle, orbital_hessian, u, skeleton_ERI)
     else:
         skeleton_ERI = 0
         U = 1j * u
-        built = 1j * derivative._eri_derivative(mo_basis_bundle, kernel, u)
+        built = 1j * derivative._eri_derivative(mo_basis_bundle, orbital_hessian, u)
     Uc = np.conjugate(U)
     expected = (skeleton_ERI + oe.contract('tp,tqrs->pqrs', Uc, g) + oe.contract('tq,ptrs->pqrs', Uc, g)
                 + oe.contract('tr,pqts->pqrs', U, g) + oe.contract('ts,pqrt->pqrs', U, g))
@@ -371,8 +371,8 @@ def test_eri_derivative(reference, key):
 
 def test_builder_errors(reference):
     derivative, mo_basis_bundle = reference
-    nuclear = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
-    magnetic = derivative._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['F_mag'])
+    nuclear = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
+    magnetic = derivative._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['F_mag'])
     zero = np.zeros((mo_basis_bundle.nbf, mo_basis_bundle.nbf))
     with pytest.raises(ValueError, match='nuclear position needs atom'):
         derivative._skeleton_derivatives(mo_basis_bundle, 'geom')

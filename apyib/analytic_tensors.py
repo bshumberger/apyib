@@ -60,8 +60,8 @@ class AnalyticTensor(AnalyticDerivative):
     -----
     The analytic counterpart of fin_diff_tensors.FiniteDifferenceTensor. The electronic part of element
     (lambda alpha, beta) is overlap_prefactor times the imaginary part of < dPsi/dR_lambda alpha | dPsi/dF_beta >
-    (lgoi_hf_vcd/theory.tex, lines 51 and 117), here evaluated from the CPHF responses instead of displaced
-    wavefunctions. RHF, MP2, CID, and CISD are available.
+    (Amos, Jalkanen, and Stephens, J. Phys. Chem. 92, 5571 (1988), Eqs. 14 and 15), here evaluated from the CPHF
+    responses instead of displaced wavefunctions. RHF, MP2, CID, and CISD are available.
 
     The overlap is a sum of blocks, one per pair of excitation levels, the first label for the bra (nuclear
     derivative) and the second for the ket (field derivative): reference-reference, doubles-doubles, and the doubles
@@ -72,17 +72,12 @@ class AnalyticTensor(AnalyticDerivative):
     the non-canonical solver sets the occupied-occupied and virtual-virtual blocks of U_F to zero, and the
     non-canonical lists omit the terms that would multiply them. Terms marked "TPD Contributor - Remove" contribute to
     the two-particle density and sum to zero in total; they are kept for a later density-based formulation.
+
+    In the pseudo-equations above each term list, repeated indices are summed; t~_ijab = 2 t_ijab - t_ijba (likewise
+    dt~); U^F is the field response; and Ubar^R_pq = U^R_pq + <phi_q^R|phi_p> combines the nuclear response with the
+    half-derivative overlap, the derivative on the bra orbital (Psi4's 'LEFT').
     """
     def __init__(self, parameters, perturbation):
-        """Run the reference SCF and store the field.
-
-        Parameters
-        ----------
-        parameters : dict
-            Calculation parameters.
-        perturbation : FieldPerturbation
-            The field paired with the nuclear displacements.
-        """
         super().__init__(parameters)
         self.perturbation = perturbation
 
@@ -131,42 +126,44 @@ class AnalyticTensor(AnalyticDerivative):
         correlated = self._correlated_reference(mo_basis_bundle, method, normalization)
         N = 1 if correlated is None else correlated.N
 
-        kernel_R = self._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
-        kernel_F = self._build_cphf_kernel(mo_basis_bundle, ORBITAL_RESPONSE[field_key])
+        orbital_hessian_R = self._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE['geom'])
+        orbital_hessian_F = self._build_orbital_hessian(mo_basis_bundle, ORBITAL_RESPONSE[field_key])
         if gauge == 'common-origin':
-            field_response = self._field_response(mo_basis_bundle, kernel_F, orbitals, correlated)
+            field_response = self._field_response(mo_basis_bundle, orbital_hessian_F, orbitals, correlated)
 
         # One atom at a time, so the skeleton two-electron derivatives of only one atom are held. In the distributed
         # origin the field response is rebuilt with the origin on this atom, for this atom's rows only.
         electronic = np.zeros((3 * mo_basis_bundle.natom, 3))
         for atom in mo_basis_bundle.atoms:
             if gauge == 'distributed-origin':
-                field_response = self._field_response(mo_basis_bundle, kernel_F, orbitals, correlated,
+                field_response = self._field_response(mo_basis_bundle, orbital_hessian_F, orbitals, correlated,
                                                       origin=geom[atom])
             U_F, dT1_dF, dT2_dF = field_response
             skeleton_R = self._skeleton_derivatives(mo_basis_bundle, 'geom', atom=atom)
-            U_R_atom = self._solve_cphf(mo_basis_bundle, kernel_R, skeleton_R.F, skeleton_R.S, orbitals)
+            U_R_atom = self._solve_cphf(mo_basis_bundle, orbital_hessian_R, skeleton_R.F, skeleton_R.S, orbitals)
             for alpha in range(3):
                 lambda_alpha = 3 * atom + alpha
-                U_R, half_S = U_R_atom[alpha], skeleton_R.half_S[alpha]
+                U_R = U_R_atom[alpha]
+                #   Ubar^R_pq = U^R_pq + <phi_q^R|phi_p>, with half_S[p, q] = <phi_p^R|phi_q>
+                Ubar_R = U_R + skeleton_R.half_S[alpha].T
                 if correlated is not None:
-                    df_dR = self._fock_derivative(mo_basis_bundle, kernel_R, U_R, skeleton_R.F[alpha],
+                    df_dR = self._fock_derivative(mo_basis_bundle, orbital_hessian_R, U_R, skeleton_R.F[alpha],
                                                   skeleton_R.S[alpha])
-                    dERI_dR = self._eri_derivative(mo_basis_bundle, kernel_R, U_R, skeleton_R.ERI[alpha])
+                    dERI_dR = self._eri_derivative(mo_basis_bundle, orbital_hessian_R, U_R, skeleton_R.ERI[alpha])
                     dt1_dR, dt2_dR = self._amplitude_response(mo_basis_bundle, correlated, df_dR, dERI_dR)
                     dN_dR = self._normalization_derivative(correlated.t1, dt1_dR, correlated.t2, dt2_dR)
                 for beta in range(3):
-                    element = N**2 * self._reference_overlap(mo_basis_bundle, U_F[beta], U_R, half_S)
+                    element = N**2 * self._reference_overlap(mo_basis_bundle, U_F[beta], Ubar_R)
                     if correlated is not None:
                         t1, t2 = correlated.t1, correlated.t2
                         element += self._doubles_doubles_overlap(mo_basis_bundle, orbitals, N, t2, U_F[beta],
-                                                                 dT2_dF[beta], U_R, half_S, dt2_dR)
+                                                                 dT2_dF[beta], Ubar_R, dt2_dR)
                         if normalization == 'full':
                             element += self._doubles_normalization_overlap(mo_basis_bundle, orbitals, N, dN_dR, t2,
                                                                            U_F[beta], dT2_dF[beta])
                         if t1 is not None:
                             singles = (mo_basis_bundle, orbitals, N, t1, t2, U_F[beta], dT1_dF[beta], dT2_dF[beta],
-                                       U_R, half_S, dt1_dR, dt2_dR)
+                                       Ubar_R, dt1_dR, dt2_dR)
                             element += self._singles_reference_overlap(*singles)
                             element += self._reference_singles_overlap(*singles)
                             element += self._singles_singles_overlap(*singles)
@@ -228,15 +225,15 @@ class AnalyticTensor(AnalyticDerivative):
 
 
 
-    def _field_response(self, mo_basis_bundle, kernel_F, orbitals, correlated, origin=None):
+    def _field_response(self, mo_basis_bundle, orbital_hessian_F, orbitals, correlated, origin=None):
         """Return the orbital response to the field and, for a correlated wavefunction, the doubles response.
 
         Parameters
         ----------
         mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
-        kernel_F : ndarray
-            Orbital Hessian for the field.
+        orbital_hessian_F : types.SimpleNamespace
+            From _build_orbital_hessian, for the field.
         orbitals : {'non-canonical', 'canonical'}
             Orbital convention.
         correlated : CorrelatedReference or None
@@ -255,13 +252,13 @@ class AnalyticTensor(AnalyticDerivative):
         """
         field_key = self.perturbation.field_key
         skeleton_F = self._skeleton_derivatives(mo_basis_bundle, field_key, origin=origin)
-        U_F = self._solve_cphf(mo_basis_bundle, kernel_F, skeleton_F.F, orbitals=orbitals)
+        U_F = self._solve_cphf(mo_basis_bundle, orbital_hessian_F, skeleton_F.F, orbitals=orbitals)
         if correlated is None:
             return U_F, None, None
         dT1_dF, dT2_dF = [], []
         for beta in range(3):
-            df_dF = self._fock_derivative(mo_basis_bundle, kernel_F, U_F[beta], skeleton_F.F[beta])
-            dERI_dF = self._eri_derivative(mo_basis_bundle, kernel_F, U_F[beta])
+            df_dF = self._fock_derivative(mo_basis_bundle, orbital_hessian_F, U_F[beta], skeleton_F.F[beta])
+            dERI_dF = self._eri_derivative(mo_basis_bundle, orbital_hessian_F, U_F[beta])
             dt1_dF, dt2_dF = self._amplitude_response(mo_basis_bundle, correlated, df_dF, dERI_dF)
             dT1_dF.append(dt1_dF)
             dT2_dF.append(dt2_dF)
@@ -668,7 +665,7 @@ class AnalyticTensor(AnalyticDerivative):
 
 
     @staticmethod
-    def _reference_overlap(mo_basis_bundle, U_F, U_R, half_S):
+    def _reference_overlap(mo_basis_bundle, U_F, Ubar_R):
         """Return Im <dPhi/dR|dPhi/dF> for the reference determinant.
 
         Parameters
@@ -677,23 +674,21 @@ class AnalyticTensor(AnalyticDerivative):
             MO-basis quantities from _setup_mo_basis.
         U_F : ndarray
             Orbital response to one field direction.
-        U_R : ndarray
-            Orbital response to one nuclear displacement.
-        half_S : ndarray
-            Half-derivative overlap <p|d q/dR> for that displacement.
+        Ubar_R : ndarray
+            Ubar^R_pq = U^R_pq + <phi_q^R|phi_p> for one nuclear displacement.
 
         Returns
         -------
         float
-            2 sum_em u^F_em (U^R_em + <m|d e/dR>), the 2 from the two spins.
         """
         o, v_ = mo_basis_bundle.o, mo_basis_bundle.v_
-        return 2 * oe.contract('em,em', U_F[v_, o], U_R[v_, o] + half_S[o, v_].T)
+        #   2 U^F_em Ubar^R_em, the 2 from the two spins
+        return 2 * oe.contract('em,em', U_F[v_, o], Ubar_R[v_, o])
 
 
 
     @staticmethod
-    def _doubles_doubles_overlap(mo_basis_bundle, orbitals, N, t2, U_F, dt2_dF, U_R, half_S, dt2_dR):
+    def _doubles_doubles_overlap(mo_basis_bundle, orbitals, N, t2, U_F, dt2_dF, Ubar_R, dt2_dR):
         """Return the doubles-doubles contribution to Im <dPsi/dR|dPsi/dF>.
 
         Parameters
@@ -708,8 +703,8 @@ class AnalyticTensor(AnalyticDerivative):
             Doubles amplitudes.
         U_F, dt2_dF : ndarray
             Orbital and amplitude responses to one field direction.
-        U_R, half_S, dt2_dR : ndarray
-            Orbital response, half-derivative overlap, and amplitude response for one nuclear displacement.
+        Ubar_R, dt2_dR : ndarray
+            Ubar^R_pq = U^R_pq + <phi_q^R|phi_p> and the amplitude response for one nuclear displacement.
 
         Returns
         -------
@@ -719,32 +714,36 @@ class AnalyticTensor(AnalyticDerivative):
         t2_tilde = 2 * t2 - t2.swapaxes(2, 3)
         dt2_dR_tilde = 2 * dt2_dR - dt2_dR.swapaxes(2, 3)
         dt2_dF_tilde = 2 * dt2_dF - dt2_dF.swapaxes(2, 3)
-        U_R_half_S = U_R + half_S.T
-        overlap = N**2 * oe.contract('ijab,ijab', dt2_dR_tilde, dt2_dF)
 
         if orbitals == 'canonical':
-            overlap -= N**2 * 2.0 * oe.contract('ijab,kjab,ki', dt2_dR_tilde, t2, U_F[o_, o_])
-            overlap += N**2 * 2.0 * oe.contract('ijab,ijcb,ac', dt2_dR_tilde, t2, U_F[v_, v_])
+            #   N^2 [ dt~^R_ijab dt^F_ijab
+            #         - 2 dt~^R_ijab t_kjab U^F_ki + 2 dt~^R_ijab t_ijcb U^F_ac
+            #         - 2 dt~^F_klcd t_mlcd Ubar^R_mk + 2 dt~^F_klcd t_kled Ubar^R_ce
+            #         + 2 t_ijab t~_kjab U^F_km Ubar^R_im + 2 t_ijab t~_ijcb U^F_ec Ubar^R_ea
+            #         + 2 t_ijab t~_ijab U^F_em Ubar^R_em - 2 t_ijab t~_imab U^F_ej Ubar^R_em
+            #         - 2 t_ijab t~_ijae U^F_bm Ubar^R_em ]
+            return N**2 * (oe.contract('ijab,ijab', dt2_dR_tilde, dt2_dF)
+                           - 2 * oe.contract('ijab,kjab,ki', dt2_dR_tilde, t2, U_F[o_, o_])
+                           + 2 * oe.contract('ijab,ijcb,ac', dt2_dR_tilde, t2, U_F[v_, v_])
+                           - 2 * oe.contract('klcd,mlcd,mk', dt2_dF_tilde, t2, Ubar_R[o_, o_])
+                           + 2 * oe.contract('klcd,kled,ce', dt2_dF_tilde, t2, Ubar_R[v_, v_])
+                           + 2 * oe.contract('ijab,kjab,km,im', t2, t2_tilde, U_F[o_, o], Ubar_R[o_, o])
+                           + 2 * oe.contract('ijab,ijcb,ec,ea', t2, t2_tilde, U_F[v_, v_], Ubar_R[v_, v_])
+                           + 2 * oe.contract('ijab,ijab,em,em', t2, t2_tilde, U_F[v_, o], Ubar_R[v_, o])
+                           - 2 * oe.contract('ijab,imab,ej,em', t2, t2_tilde, U_F[v_, o_], Ubar_R[v_, o_])
+                           - 2 * oe.contract('ijab,ijae,bm,em', t2, t2_tilde, U_F[v_, o], Ubar_R[v_, o]))
 
-            overlap -= N**2 * 2.0 * oe.contract('klcd,mlcd,mk', dt2_dF_tilde, t2, U_R_half_S[o_, o_])
-            overlap += N**2 * 2.0 * oe.contract('klcd,kled,ce', dt2_dF_tilde, t2, U_R_half_S[v_, v_])
-
-            overlap += N**2 * 2.0 * oe.contract('ijab,kjab,km,im', t2, t2_tilde, U_F[o_, o], U_R_half_S[o_, o])
-            overlap += N**2 * 2.0 * oe.contract('ijab,ijcb,ec,ea', t2, t2_tilde, U_F[v_, v_], U_R_half_S[v_, v_])
-            overlap += N**2 * 2.0 * oe.contract('ijab,ijab,em,em', t2, t2_tilde, U_F[v_, o], U_R_half_S[v_, o])
-            overlap -= N**2 * 2.0 * oe.contract('ijab,imab,ej,em', t2, t2_tilde, U_F[v_, o_], U_R_half_S[v_, o_])
-            overlap -= N**2 * 2.0 * oe.contract('ijab,ijae,bm,em', t2, t2_tilde, U_F[v_, o], U_R_half_S[v_, o])
-
-        if orbitals == 'non-canonical':
-            overlap -= N**2 * 2.0 * oe.contract('ijab,kjab,ki', dt2_dF_tilde, t2, U_R_half_S[o_, o_])
-            overlap += N**2 * 2.0 * oe.contract('ijab,ijcb,ac', dt2_dF_tilde, t2, U_R_half_S[v_, v_])
-
-            overlap += N**2 * 2.0 * oe.contract('ijab,kjab,km,im', t2, t2_tilde, U_F[o_, o], U_R_half_S[o_, o])
-            overlap += N**2 * 2.0 * oe.contract('ijab,ijab,em,em', t2, t2_tilde, U_F[v_, o], U_R_half_S[v_, o])
-            overlap -= N**2 * 2.0 * oe.contract('ijab,imab,ej,em', t2, t2_tilde, U_F[v_, o_], U_R_half_S[v_, o_])
-            overlap -= N**2 * 2.0 * oe.contract('ijab,ijae,bm,em', t2, t2_tilde, U_F[v_, o], U_R_half_S[v_, o])
-
-        return overlap
+        #   N^2 [ dt~^R_ijab dt^F_ijab
+        #         - 2 dt~^F_ijab t_kjab Ubar^R_ki + 2 dt~^F_ijab t_ijcb Ubar^R_ac
+        #         + 2 t_ijab t~_kjab U^F_km Ubar^R_im + 2 t_ijab t~_ijab U^F_em Ubar^R_em
+        #         - 2 t_ijab t~_imab U^F_ej Ubar^R_em - 2 t_ijab t~_ijae U^F_bm Ubar^R_em ]
+        return N**2 * (oe.contract('ijab,ijab', dt2_dR_tilde, dt2_dF)
+                       - 2 * oe.contract('ijab,kjab,ki', dt2_dF_tilde, t2, Ubar_R[o_, o_])
+                       + 2 * oe.contract('ijab,ijcb,ac', dt2_dF_tilde, t2, Ubar_R[v_, v_])
+                       + 2 * oe.contract('ijab,kjab,km,im', t2, t2_tilde, U_F[o_, o], Ubar_R[o_, o])
+                       + 2 * oe.contract('ijab,ijab,em,em', t2, t2_tilde, U_F[v_, o], Ubar_R[v_, o])
+                       - 2 * oe.contract('ijab,imab,ej,em', t2, t2_tilde, U_F[v_, o_], Ubar_R[v_, o_])
+                       - 2 * oe.contract('ijab,ijae,bm,em', t2, t2_tilde, U_F[v_, o], Ubar_R[v_, o]))
 
 
 
@@ -771,17 +770,20 @@ class AnalyticTensor(AnalyticDerivative):
         """
         o_, v_ = mo_basis_bundle.o_, mo_basis_bundle.v_
         t2_tilde = 2 * t2 - t2.swapaxes(2, 3)
-        overlap = N * dN_dR * oe.contract('ijab,ijab', t2_tilde, dt2_dF)
+
         if orbitals == 'canonical':
-            overlap -= N * dN_dR * 2.0 * oe.contract('ijab,kjab,ki', t2_tilde, t2, U_F[o_, o_])
-            overlap += N * dN_dR * 2.0 * oe.contract('ijab,ijcb,ac', t2_tilde, t2, U_F[v_, v_])
-        return overlap
+            #   N dN/dR [ t~_ijab dt^F_ijab - 2 t~_ijab t_kjab U^F_ki + 2 t~_ijab t_ijcb U^F_ac ]
+            return N * dN_dR * (oe.contract('ijab,ijab', t2_tilde, dt2_dF)
+                                - 2 * oe.contract('ijab,kjab,ki', t2_tilde, t2, U_F[o_, o_])
+                                + 2 * oe.contract('ijab,ijcb,ac', t2_tilde, t2, U_F[v_, v_]))
+
+        #   N dN/dR t~_ijab dt^F_ijab
+        return N * dN_dR * oe.contract('ijab,ijab', t2_tilde, dt2_dF)
 
 
 
     @staticmethod
-    def _singles_reference_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
-                                   dt2_dR):
+    def _singles_reference_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, Ubar_R, dt1_dR, dt2_dR):
         """Return the singles-reference contribution to Im <dPsi/dR|dPsi/dF> (CISD): singles in the nuclear
         derivative, reference in the field derivative.
 
@@ -797,33 +799,30 @@ class AnalyticTensor(AnalyticDerivative):
             Singles and doubles amplitudes.
         U_F, dt1_dF, dt2_dF : ndarray
             Orbital and amplitude responses to one field direction.
-        U_R, half_S, dt1_dR, dt2_dR : ndarray
-            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+        Ubar_R, dt1_dR, dt2_dR : ndarray
+            Ubar^R_pq = U^R_pq + <phi_q^R|phi_p> and the amplitude responses for one nuclear displacement.
 
         Returns
         -------
         float
         """
         o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
-        overlap = 0.0
 
         if orbitals == 'canonical':
-            overlap += N**2 * 2 * oe.contract("ia,ai", dt1_dR, U_F[v_,o_])
-            overlap += N**2 * 2 * oe.contract("ia,ei,ea", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T)
-            overlap -= N**2 * 2 * oe.contract("ia,am,im", t1, U_F[v_,o], U_R[o_,o] + half_S[o,o_].T)
+            #   2 N^2 [ dt^R_ia U^F_ai + t_ia U^F_ei Ubar^R_ea - t_ia U^F_am Ubar^R_im ]
+            return 2 * N**2 * (oe.contract('ia,ai', dt1_dR, U_F[v_, o_])
+                               + oe.contract('ia,ei,ea', t1, U_F[v_, o_], Ubar_R[v_, v_])
+                               - oe.contract('ia,am,im', t1, U_F[v_, o], Ubar_R[o_, o]))
 
-        if orbitals == 'non-canonical':
-            overlap += N**2 * 2 * oe.contract("ia,ai", dt1_dR, U_F[v_,o_])
-            overlap += N**2 * 2 * oe.contract("ia,ei,ea", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T)
-            overlap -= N**2 * 2 * oe.contract("ia,am,im", t1, U_F[v_,o], U_R[o_,o] + half_S[o,o_].T)
-
-        return overlap
+        #   2 N^2 [ dt^R_ia U^F_ai + t_ia U^F_ei Ubar^R_ea - t_ia U^F_am Ubar^R_im ]
+        return 2 * N**2 * (oe.contract('ia,ai', dt1_dR, U_F[v_, o_])
+                           + oe.contract('ia,ei,ea', t1, U_F[v_, o_], Ubar_R[v_, v_])
+                           - oe.contract('ia,am,im', t1, U_F[v_, o], Ubar_R[o_, o]))
 
 
 
     @staticmethod
-    def _reference_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
-                                   dt2_dR):
+    def _reference_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, Ubar_R, dt1_dR, dt2_dR):
         """Return the reference-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD): reference in the nuclear
         derivative, singles in the field derivative.
 
@@ -839,32 +838,29 @@ class AnalyticTensor(AnalyticDerivative):
             Singles and doubles amplitudes.
         U_F, dt1_dF, dt2_dF : ndarray
             Orbital and amplitude responses to one field direction.
-        U_R, half_S, dt1_dR, dt2_dR : ndarray
-            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+        Ubar_R, dt1_dR, dt2_dR : ndarray
+            Ubar^R_pq = U^R_pq + <phi_q^R|phi_p> and the amplitude responses for one nuclear displacement.
 
         Returns
         -------
         float
         """
         o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
-        overlap = 0.0
 
         if orbitals == 'canonical':
-            overlap += N**2 * 2 * oe.contract("kc,ck", dt1_dF, U_R[v_,o_] + half_S[o_,v_].T)
-            overlap += N**2 * 2 * oe.contract("kc,fc,fk", t1, U_F[v_,v_], U_R[v_,o_] + half_S[o_,v_].T)
-            overlap -= N**2 * 2 * oe.contract("kc,kn,cn", t1, U_F[o_,o], U_R[v_,o] + half_S[o,v_].T)
+            #   2 N^2 [ dt^F_kc Ubar^R_ck + t_kc U^F_fc Ubar^R_fk - t_kc U^F_kn Ubar^R_cn ]
+            return 2 * N**2 * (oe.contract('kc,ck', dt1_dF, Ubar_R[v_, o_])
+                               + oe.contract('kc,fc,fk', t1, U_F[v_, v_], Ubar_R[v_, o_])
+                               - oe.contract('kc,kn,cn', t1, U_F[o_, o], Ubar_R[v_, o]))
 
-        if orbitals == 'non-canonical':
-            overlap += N**2 * 2 * oe.contract("ia,ai", dt1_dF, U_R[v_,o_] + half_S[o_,v_].T)
-            overlap -= N**2 * 2 * oe.contract("ia,im,am", t1, U_F[o_,o], U_R[v_,o] + half_S[o,v_].T)
-
-        return overlap
+        #   2 N^2 [ dt^F_ia Ubar^R_ai - t_ia U^F_im Ubar^R_am ]
+        return 2 * N**2 * (oe.contract('ia,ai', dt1_dF, Ubar_R[v_, o_])
+                           - oe.contract('ia,im,am', t1, U_F[o_, o], Ubar_R[v_, o]))
 
 
 
     @staticmethod
-    def _singles_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
-                                 dt2_dR):
+    def _singles_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, Ubar_R, dt1_dR, dt2_dR):
         """Return the singles-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD).
 
         Parameters
@@ -879,54 +875,58 @@ class AnalyticTensor(AnalyticDerivative):
             Singles and doubles amplitudes.
         U_F, dt1_dF, dt2_dF : ndarray
             Orbital and amplitude responses to one field direction.
-        U_R, half_S, dt1_dR, dt2_dR : ndarray
-            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+        Ubar_R, dt1_dR, dt2_dR : ndarray
+            Ubar^R_pq = U^R_pq + <phi_q^R|phi_p> and the amplitude responses for one nuclear displacement.
 
         Returns
         -------
         float
         """
         o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
-        overlap = 0.0
 
         if orbitals == 'canonical':
-            overlap += N**2 * 2 * oe.contract("ia,ia", dt1_dR, dt1_dF)
-            overlap += N**2 * 2 * oe.contract("kc,cf,kf", dt1_dR, U_F[v_,v_], t1)
-            overlap -= N**2 * 2 * oe.contract("kc,nk,nc", dt1_dR, U_F[o_,o_], t1)
-            overlap += N**2 * 2 * oe.contract("ia,ae,ie", dt1_dF, U_R[v_,v_] + half_S[v_,v_].T, t1)
-            overlap -= N**2 * 2 * oe.contract("ia,mi,ma", dt1_dF, U_R[o_,o_] + half_S[o_,o_].T, t1)
-            overlap += N**2 * 2 * oe.contract("kc,fc,fa,ka", t1, U_F[v_,v_], U_R[v_,v_] + half_S[v_,v_].T, t1)
-            # TPD Contributor - Remove
-            overlap -= N**2 * 2 * oe.contract("kc,fc,ik,if", t1, U_F[v_,v_], U_R[o_,o_] + half_S[o_,o_].T, t1)
-            # TPD Contributor - Remove
-            overlap -= N**2 * 2 * oe.contract("kc,kn,ca,na", t1, U_F[o_,o_], U_R[v_,v_] + half_S[v_,v_].T, t1)
-            overlap += N**2 * 2 * oe.contract("kc,kn,in,ic", t1, U_F[o_,o], U_R[o_,o] + half_S[o,o_].T, t1)
-            # TPD Contributor - Remove
-            overlap += N**2 * 4 * oe.contract("kc,kc,ia,ia", t1, U_F[o_,v_], U_R[o_,v_] + half_S[v_,o_].T, t1)
-            overlap += N**2 * 4 * oe.contract("kc,fn,fn,kc", t1, U_F[v_,o], U_R[v_,o] + half_S[o,v_].T, t1)
-            overlap -= N**2 * 2 * oe.contract("kc,fn,fk,nc", t1, U_F[v_,o_], U_R[v_,o_] + half_S[o_,v_].T, t1)
-            overlap -= N**2 * 2 * oe.contract("kc,fn,cn,kf", t1, U_F[v_,o], U_R[v_,o] + half_S[o,v_].T, t1)
-            # TPD Contributor - Remove
-            overlap += N**2 * 4 * oe.contract("kc,fn,ck,nf", t1, U_F[v_,o_], U_R[v_,o_] + half_S[o_,v_].T, t1)
+            #   2 N^2 [ dt^R_ia dt^F_ia
+            #           + dt^R_kc U^F_cf t_kf - dt^R_kc U^F_nk t_nc
+            #           + dt^F_ia Ubar^R_ae t_ie - dt^F_ia Ubar^R_mi t_ma
+            #           + t_kc U^F_fc Ubar^R_fa t_ka - t_kc U^F_fc Ubar^R_ik t_if - t_kc U^F_kn Ubar^R_ca t_na
+            #           + t_kc U^F_kn Ubar^R_in t_ic + 2 t_kc U^F_kc Ubar^R_ia t_ia + 2 t_kc U^F_fn Ubar^R_fn t_kc
+            #           - t_kc U^F_fn Ubar^R_fk t_nc - t_kc U^F_fn Ubar^R_cn t_kf + 2 t_kc U^F_fn Ubar^R_ck t_nf ]
+            return 2 * N**2 * (oe.contract('ia,ia', dt1_dR, dt1_dF)
+                               + oe.contract('kc,cf,kf', dt1_dR, U_F[v_, v_], t1)
+                               - oe.contract('kc,nk,nc', dt1_dR, U_F[o_, o_], t1)
+                               + oe.contract('ia,ae,ie', dt1_dF, Ubar_R[v_, v_], t1)
+                               - oe.contract('ia,mi,ma', dt1_dF, Ubar_R[o_, o_], t1)
+                               + oe.contract('kc,fc,fa,ka', t1, U_F[v_, v_], Ubar_R[v_, v_], t1)
+                               # TPD Contributor - Remove
+                               - oe.contract('kc,fc,ik,if', t1, U_F[v_, v_], Ubar_R[o_, o_], t1)
+                               # TPD Contributor - Remove
+                               - oe.contract('kc,kn,ca,na', t1, U_F[o_, o_], Ubar_R[v_, v_], t1)
+                               + oe.contract('kc,kn,in,ic', t1, U_F[o_, o], Ubar_R[o_, o], t1)
+                               # TPD Contributor - Remove
+                               + 2 * oe.contract('kc,kc,ia,ia', t1, U_F[o_, v_], Ubar_R[o_, v_], t1)
+                               + 2 * oe.contract('kc,fn,fn,kc', t1, U_F[v_, o], Ubar_R[v_, o], t1)
+                               - oe.contract('kc,fn,fk,nc', t1, U_F[v_, o_], Ubar_R[v_, o_], t1)
+                               - oe.contract('kc,fn,cn,kf', t1, U_F[v_, o], Ubar_R[v_, o], t1)
+                               # TPD Contributor - Remove
+                               + 2 * oe.contract('kc,fn,ck,nf', t1, U_F[v_, o_], Ubar_R[v_, o_], t1))
 
-        if orbitals == 'non-canonical':
-            overlap += N**2 * 2 * oe.contract("ia,ia", dt1_dR, dt1_dF)
-            overlap += N**2 * 2 * oe.contract("ia,ae,ie", dt1_dF, U_R[v_,v_] + half_S[v_,v_].T, t1)
-            overlap -= N**2 * 2 * oe.contract("ia,mi,ma", dt1_dF, U_R[o_,o_] + half_S[o_,o_].T, t1)
-            overlap += N**2 * 2 * oe.contract("ia,im,km,ka", t1, U_F[o_,o], U_R[o_,o] + half_S[o,o_].T, t1)
-            overlap += N**2 * 4 * oe.contract("ia,ia,kc,kc", t1, U_F[o_,v_], U_R[o_,v_] + half_S[v_,o_].T, t1)
-            overlap += N**2 * 4 * oe.contract("ia,em,em,ia", t1, U_F[v_,o], U_R[v_,o] + half_S[o,v_].T, t1)
-            overlap -= N**2 * 2 * oe.contract("ia,em,ei,ma", t1, U_F[v_,o_], U_R[v_,o_] + half_S[o_,v_].T, t1)
-            overlap -= N**2 * 2 * oe.contract("ia,em,am,ie", t1, U_F[v_,o], U_R[v_,o] + half_S[o,v_].T, t1)
-            overlap += N**2 * 4 * oe.contract("ia,em,ai,me", t1, U_F[v_,o_], U_R[v_,o_] + half_S[o_,v_].T, t1)
-
-        return overlap
+        #   2 N^2 [ dt^R_ia dt^F_ia + dt^F_ia Ubar^R_ae t_ie - dt^F_ia Ubar^R_mi t_ma
+        #           + t_ia U^F_im Ubar^R_km t_ka + 2 t_ia U^F_ia Ubar^R_kc t_kc + 2 t_ia U^F_em Ubar^R_em t_ia
+        #           - t_ia U^F_em Ubar^R_ei t_ma - t_ia U^F_em Ubar^R_am t_ie + 2 t_ia U^F_em Ubar^R_ai t_me ]
+        return 2 * N**2 * (oe.contract('ia,ia', dt1_dR, dt1_dF)
+                           + oe.contract('ia,ae,ie', dt1_dF, Ubar_R[v_, v_], t1)
+                           - oe.contract('ia,mi,ma', dt1_dF, Ubar_R[o_, o_], t1)
+                           + oe.contract('ia,im,km,ka', t1, U_F[o_, o], Ubar_R[o_, o], t1)
+                           + 2 * oe.contract('ia,ia,kc,kc', t1, U_F[o_, v_], Ubar_R[o_, v_], t1)
+                           + 2 * oe.contract('ia,em,em,ia', t1, U_F[v_, o], Ubar_R[v_, o], t1)
+                           - oe.contract('ia,em,ei,ma', t1, U_F[v_, o_], Ubar_R[v_, o_], t1)
+                           - oe.contract('ia,em,am,ie', t1, U_F[v_, o], Ubar_R[v_, o], t1)
+                           + 2 * oe.contract('ia,em,ai,me', t1, U_F[v_, o_], Ubar_R[v_, o_], t1))
 
 
 
     @staticmethod
-    def _doubles_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
-                                 dt2_dR):
+    def _doubles_singles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, Ubar_R, dt1_dR, dt2_dR):
         """Return the doubles-singles contribution to Im <dPsi/dR|dPsi/dF> (CISD): doubles in the nuclear
         derivative, singles in the field derivative.
 
@@ -942,53 +942,46 @@ class AnalyticTensor(AnalyticDerivative):
             Singles and doubles amplitudes.
         U_F, dt1_dF, dt2_dF : ndarray
             Orbital and amplitude responses to one field direction.
-        U_R, half_S, dt1_dR, dt2_dR : ndarray
-            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+        Ubar_R, dt1_dR, dt2_dR : ndarray
+            Ubar^R_pq = U^R_pq + <phi_q^R|phi_p> and the amplitude responses for one nuclear displacement.
 
         Returns
         -------
         float
         """
         o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
-        overlap = 0.0
+        t2_tilde = 2 * t2 - t2.swapaxes(2, 3)
+        dt2_dR_tilde = 2 * dt2_dR - dt2_dR.swapaxes(2, 3)
 
         if orbitals == 'canonical':
-            overlap += N**2 * 2 * oe.contract("ijab,bj,ia", 2*dt2_dR - dt2_dR.swapaxes(2,3), U_F[v_,o_], t1)
-            overlap += N**2 * 2 * oe.contract("kc,ia,ikac", dt1_dF, U_R[o_,v_] + half_S[v_,o_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            # TPD Contributor - Remove
-            overlap += N**2 * 2 * oe.contract("kc,fc,ia,ikaf", t1, U_F[v_,v_], U_R[o_,v_] + half_S[v_,o_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            # TPD Contributor - Remove
-            overlap -= N**2 * 2 * oe.contract("kc,kn,ia,inac", t1, U_F[o_,o_], U_R[o_,v_] + half_S[v_,o_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            # TPD Contributor - Remove
-            overlap -= N**2 * 2 * oe.contract("kc,fn,ik,incf", t1, U_F[v_,o_], U_R[o_,o_] + half_S[o_,o_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            overlap -= N**2 * 2 * oe.contract("kc,fn,in,ikfc", t1, U_F[v_,o], U_R[o_,o] + half_S[o,o_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            # TPD Contributor - Remove
-            overlap += N**2 * 2 * oe.contract("kc,fn,ca,knaf", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            overlap += N**2 * 2 * oe.contract("kc,fn,fa,knca", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
+            #   2 N^2 [ dt~^R_ijab U^F_bj t_ia + dt^F_kc Ubar^R_ia t~_ikac
+            #           + t_kc U^F_fc Ubar^R_ia t~_ikaf - t_kc U^F_kn Ubar^R_ia t~_inac
+            #           - t_kc U^F_fn Ubar^R_ik t~_incf - t_kc U^F_fn Ubar^R_in t~_ikfc
+            #           + t_kc U^F_fn Ubar^R_ca t~_knaf + t_kc U^F_fn Ubar^R_fa t~_knca ]
+            return 2 * N**2 * (oe.contract('ijab,bj,ia', dt2_dR_tilde, U_F[v_, o_], t1)
+                               + oe.contract('kc,ia,ikac', dt1_dF, Ubar_R[o_, v_], t2_tilde)
+                               # TPD Contributor - Remove
+                               + oe.contract('kc,fc,ia,ikaf', t1, U_F[v_, v_], Ubar_R[o_, v_], t2_tilde)
+                               # TPD Contributor - Remove
+                               - oe.contract('kc,kn,ia,inac', t1, U_F[o_, o_], Ubar_R[o_, v_], t2_tilde)
+                               # TPD Contributor - Remove
+                               - oe.contract('kc,fn,ik,incf', t1, U_F[v_, o_], Ubar_R[o_, o_], t2_tilde)
+                               - oe.contract('kc,fn,in,ikfc', t1, U_F[v_, o], Ubar_R[o_, o], t2_tilde)
+                               # TPD Contributor - Remove
+                               + oe.contract('kc,fn,ca,knaf', t1, U_F[v_, o_], Ubar_R[v_, v_], t2_tilde)
+                               + oe.contract('kc,fn,fa,knca', t1, U_F[v_, o_], Ubar_R[v_, v_], t2_tilde))
 
-        if orbitals == 'non-canonical':
-            overlap += N**2 * 2 * oe.contract("ijab,bj,ia", 2*dt2_dR - dt2_dR.swapaxes(2,3), U_F[v_,o_], t1)
-            overlap += N**2 * 2 * oe.contract("ia,kc,ikac", dt1_dF, U_R[o_,v_] + half_S[v_,o_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            overlap -= N**2 * 2 * oe.contract("ia,em,km,kiea", t1, U_F[v_,o], U_R[o_,o] + half_S[o,o_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            overlap += N**2 * 2 * oe.contract("ia,em,ec,imac", t1, U_F[v_,o_], U_R[v_,v_] + half_S[v_,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-
-        return overlap
+        #   2 N^2 [ dt~^R_ijab U^F_bj t_ia + dt^F_ia Ubar^R_kc t~_ikac
+        #           - t_ia U^F_em Ubar^R_km t~_kiea + t_ia U^F_em Ubar^R_ec t~_imac ]
+        return 2 * N**2 * (oe.contract('ijab,bj,ia', dt2_dR_tilde, U_F[v_, o_], t1)
+                           + oe.contract('ia,kc,ikac', dt1_dF, Ubar_R[o_, v_], t2_tilde)
+                           - oe.contract('ia,em,km,kiea', t1, U_F[v_, o], Ubar_R[o_, o], t2_tilde)
+                           + oe.contract('ia,em,ec,imac', t1, U_F[v_, o_], Ubar_R[v_, v_], t2_tilde))
 
 
 
     @staticmethod
-    def _singles_doubles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, U_R, half_S, dt1_dR,
-                                 dt2_dR):
+    def _singles_doubles_overlap(mo_basis_bundle, orbitals, N, t1, t2, U_F, dt1_dF, dt2_dF, Ubar_R, dt1_dR, dt2_dR):
         """Return the singles-doubles contribution to Im <dPsi/dR|dPsi/dF> (CISD): singles in the nuclear
         derivative, doubles in the field derivative.
 
@@ -1004,45 +997,39 @@ class AnalyticTensor(AnalyticDerivative):
             Singles and doubles amplitudes.
         U_F, dt1_dF, dt2_dF : ndarray
             Orbital and amplitude responses to one field direction.
-        U_R, half_S, dt1_dR, dt2_dR : ndarray
-            Orbital response, half-derivative overlap, and amplitude responses for one nuclear displacement.
+        Ubar_R, dt1_dR, dt2_dR : ndarray
+            Ubar^R_pq = U^R_pq + <phi_q^R|phi_p> and the amplitude responses for one nuclear displacement.
 
         Returns
         -------
         float
         """
         o_, v_, o = mo_basis_bundle.o_, mo_basis_bundle.v_, mo_basis_bundle.o
-        overlap = 0.0
+        t2_tilde = 2 * t2 - t2.swapaxes(2, 3)
+        dt2_dF_tilde = 2 * dt2_dF - dt2_dF.swapaxes(2, 3)
 
         if orbitals == 'canonical':
-            overlap += N**2 * 2 * oe.contract("ia,kc,ikac", dt1_dR, U_F[o_,v_], 2*t2 - t2.swapaxes(2,3))
-            overlap += N**2 * 2 * oe.contract("klcd,dl,kc", 2*dt2_dF - dt2_dF.swapaxes(2,3),
-                                              U_R[v_,o_] + half_S[o_,v_].T, t1)
-            # TPD Contributor - Remove
-            overlap += N**2 * 2 * oe.contract("ia,kc,ea,kice", t1, U_F[o_,v_], U_R[v_,v_] + half_S[v_,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            # TPD Contributor - Remove
-            overlap -= N**2 * 2 * oe.contract("ia,kc,im,kmca", t1, U_F[o_,v_], U_R[o_,o_] + half_S[o_,o_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            # TPD Contributor - Remove
-            overlap += N**2 * 2 * oe.contract("ia,ac,em,imce", t1, U_F[v_,v_], U_R[v_,o_] + half_S[o_,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            overlap += N**2 * 2 * oe.contract("ia,ec,em,imac", t1, U_F[v_,v_], U_R[v_,o_] + half_S[o_,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            # TPD Contributor - Remove
-            overlap -= N**2 * 2 * oe.contract("ia,ki,em,kmae", t1, U_F[o_,o_], U_R[v_,o_] + half_S[o_,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-            overlap -= N**2 * 2 * oe.contract("ia,km,em,kiea", t1, U_F[o_,o], U_R[v_,o] + half_S[o,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
+            #   2 N^2 [ dt^R_ia U^F_kc t~_ikac + dt~^F_klcd Ubar^R_dl t_kc
+            #           + t_ia U^F_kc Ubar^R_ea t~_kice - t_ia U^F_kc Ubar^R_im t~_kmca
+            #           + t_ia U^F_ac Ubar^R_em t~_imce + t_ia U^F_ec Ubar^R_em t~_imac
+            #           - t_ia U^F_ki Ubar^R_em t~_kmae - t_ia U^F_km Ubar^R_em t~_kiea ]
+            return 2 * N**2 * (oe.contract('ia,kc,ikac', dt1_dR, U_F[o_, v_], t2_tilde)
+                               + oe.contract('klcd,dl,kc', dt2_dF_tilde, Ubar_R[v_, o_], t1)
+                               # TPD Contributor - Remove
+                               + oe.contract('ia,kc,ea,kice', t1, U_F[o_, v_], Ubar_R[v_, v_], t2_tilde)
+                               # TPD Contributor - Remove
+                               - oe.contract('ia,kc,im,kmca', t1, U_F[o_, v_], Ubar_R[o_, o_], t2_tilde)
+                               # TPD Contributor - Remove
+                               + oe.contract('ia,ac,em,imce', t1, U_F[v_, v_], Ubar_R[v_, o_], t2_tilde)
+                               + oe.contract('ia,ec,em,imac', t1, U_F[v_, v_], Ubar_R[v_, o_], t2_tilde)
+                               # TPD Contributor - Remove
+                               - oe.contract('ia,ki,em,kmae', t1, U_F[o_, o_], Ubar_R[v_, o_], t2_tilde)
+                               - oe.contract('ia,km,em,kiea', t1, U_F[o_, o], Ubar_R[v_, o], t2_tilde))
 
-        if orbitals == 'non-canonical':
-            overlap += N**2 * 2 * oe.contract("ia,kc,ikac", dt1_dR, U_F[o_,v_], 2*t2 - t2.swapaxes(2,3))
-            overlap += N**2 * 2 * oe.contract("ijab,bj,ia", 2*dt2_dF - dt2_dF.swapaxes(2,3),
-                                              U_R[v_,o_] + half_S[o_,v_].T, t1)
-            overlap -= N**2 * 2 * oe.contract("ia,km,em,kiea", t1, U_F[o_,o], U_R[v_,o] + half_S[o,v_].T,
-                                              2*t2 - t2.swapaxes(2,3))
-
-        return overlap
+        #   2 N^2 [ dt^R_ia U^F_kc t~_ikac + dt~^F_ijab Ubar^R_bj t_ia - t_ia U^F_km Ubar^R_em t~_kiea ]
+        return 2 * N**2 * (oe.contract('ia,kc,ikac', dt1_dR, U_F[o_, v_], t2_tilde)
+                           + oe.contract('ijab,bj,ia', dt2_dF_tilde, Ubar_R[v_, o_], t1)
+                           - oe.contract('ia,km,em,kiea', t1, U_F[o_, o], Ubar_R[v_, o], t2_tilde))
 
 
 
@@ -1068,20 +1055,20 @@ class AnalyticTensor(AnalyticDerivative):
         float
         """
         o_, v_ = mo_basis_bundle.o_, mo_basis_bundle.v_
-        overlap = 0.0
+        t2_tilde = 2 * t2 - t2.swapaxes(2, 3)
 
         if orbitals == 'canonical':
-            overlap += N * dN_dR * 2 * oe.contract("ia,ai", t1, U_F[v_, o_])
-            overlap += N * dN_dR * 2 * oe.contract("kc,kc", t1, U_F[o_, v_])
-            overlap += N * dN_dR * 2 * oe.contract("ia,ia", t1, dt1_dF)
-            overlap += N * dN_dR * 2 * oe.contract("kc,cf,kf", t1, U_F[v_,v_], t1)
-            overlap -= N * dN_dR * 2 * oe.contract("kc,nk,nc", t1, U_F[o_,o_], t1)
-            overlap += N * dN_dR * 2 * oe.contract("ijab,bj,ia", 2*t2 - t2.swapaxes(2,3), U_F[v_,o_], t1)
-            overlap += N * dN_dR * 2 * oe.contract("ia,kc,ikac", t1, U_F[o_,v_], 2*t2 - t2.swapaxes(2,3))
+            #   2 N dN/dR [ t_ia U^F_ai + t_kc U^F_kc + t_ia dt^F_ia + t_kc U^F_cf t_kf - t_kc U^F_nk t_nc
+            #               + t~_ijab U^F_bj t_ia + t_ia U^F_kc t~_ikac ]
+            return 2 * N * dN_dR * (oe.contract('ia,ai', t1, U_F[v_, o_])
+                                    + oe.contract('kc,kc', t1, U_F[o_, v_])
+                                    + oe.contract('ia,ia', t1, dt1_dF)
+                                    + oe.contract('kc,cf,kf', t1, U_F[v_, v_], t1)
+                                    - oe.contract('kc,nk,nc', t1, U_F[o_, o_], t1)
+                                    + oe.contract('ijab,bj,ia', t2_tilde, U_F[v_, o_], t1)
+                                    + oe.contract('ia,kc,ikac', t1, U_F[o_, v_], t2_tilde))
 
-        if orbitals == 'non-canonical':
-            overlap += N * dN_dR * 4 * oe.contract("ia,ai", t1, U_F[v_, o_])
-            overlap += N * dN_dR * 2 * oe.contract("ia,ia", t1, dt1_dF)
-            overlap += N * dN_dR * 4 * oe.contract("ijab,bj,ia", 2*t2 - t2.swapaxes(2,3), U_F[v_,o_], t1)
-
-        return overlap
+        #   N dN/dR [ 4 t_ia U^F_ai + 2 t_ia dt^F_ia + 4 t~_ijab U^F_bj t_ia ]
+        return N * dN_dR * (4 * oe.contract('ia,ai', t1, U_F[v_, o_])
+                            + 2 * oe.contract('ia,ia', t1, dt1_dF)
+                            + 4 * oe.contract('ijab,bj,ia', t2_tilde, U_F[v_, o_], t1))

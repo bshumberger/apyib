@@ -174,6 +174,24 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
 - [ ] TO-DO (2026-12-30): distributed-origin phase-space AAT in `EnergyHessian` (per-atom gauge origin, as the
       finite-difference `distributed_origin=True` does); today only the single gauge origin of
       `compute_magnetic_gauge_origin` is used.
+- [ ] In progress (user, 2026-12-31): readability pass, code written like the derivation (notes' symbols, one visible
+      expression per equation, pseudo-equation comments above it, no references to the user's notes in code). User
+      reviews afterwards rather than approving each change. Order: analytic_hessian.py (done, uncommitted; revert
+      point a761458) -> CPHF side of analytic_base.py (done 2026-12-31 21:31, uncommitted) -> analytic_tensors.py
+      (done 2026-12-31 22:03, uncommitted). Citations of the user's notes/manuscripts: none left in apyib/.
+- [x] Done (2027-01-01 11:24, uncommitted): test gap in test_033 closed by
+      test_h2o2_canonical_matches_finite_difference -- H2O2/STO-3G, canonical, full normalization, CID/CISD, AAT and
+      VG APT, against the spatial_LU finite difference at a step of 1e-6 for both perturbations (the CISD paper's
+      step; analytic vs FD ~3e-8). The sign flip of the U^F_ac term fails all four; the H2O tests still miss it.
+- [ ] Open (not a bug, user chose not to pursue 2027-01-01): at a step of 1e-4 the correlated FD AAT/VG APT error
+      is 5e-6 (paper H2O2 geometry) to 2e-4 (moldict H2O2), against 1.6e-7 for RHF. It falls four-fold per halved
+      nuclear step, is the same for full and intermediate normalization, and the orbital-energy gaps of the two
+      geometries are alike, so why the amplitudes curve more at one geometry is unexplained. After extrapolating
+      in the nuclear step, an h_R-independent leftover (~2e-5 AAT, ~2e-6 VG APT, B_y columns, same with the
+      distributed origin) remains -- most likely field-step error, unchecked (halve h_F at fixed h_R to settle).
+      The analytic tensors reproduce the CID FD AAT paper's H2O2/STO-3G table to every printed digit and the CISD
+      paper's H2O2/6-31G table to 1e-7; apyib's FD reproduces the CISD paper's FD column to 1.1e-7 at 1e-6.
+- [ ] Open (user decision): the code names CI coefficients t1/t2 (from ci_wfn); the CISD AAT notes use c_i^a, c_ij^ab.
 - [ ] TO-DO (user, 2026-12-31): asymmetric (one-response) form of the energy second derivative, so a mixed pair solves
       CPHF for one perturbation only (the APT and phase-space AAT now also solve the 3N nuclear/momentum responses).
       Derive in `~/Documents/Notes/general_hessian/general_hessian_theory.tex` first. Start from Eq. 51

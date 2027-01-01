@@ -30,7 +30,7 @@ def _fill_orbital_response(U_vo, A, F, D_oo, D_vv, no, nv, o, v, f_, o_, v_, ima
     U_vo : ndarray, shape (nv, no)
         Solved independent (virtual-occupied) block.
     A : ndarray, shape (nbf, nbf, nbf, nbf)
-        Orbital Hessian, A' or A'' (see _build_cphf_kernel).
+        Orbital Hessian A'_pqrs or A''_pqrs (see _build_orbital_hessian).
     F : ndarray, shape (nbf, nbf)
         Reference MO Fock matrix.
     D_oo, D_vv : ndarray
@@ -67,17 +67,20 @@ def _fill_orbital_response(U_vo, A, F, D_oo, D_vv, no, nv, o, v, f_, o_, v_, ima
         U[o, v] = -U[v, o].T - (S_alpha[o, v] if S_alpha is not None else 0)
 
     if solve_dependent_pairs:
-        # dF_ij/d alpha = 0 for i != j (canonical orbitals): (eps_j - eps_i) U_ij = F^alpha_ij + sum_em U_em A_iejm,
-        # plus the overlap terms of a basis-dependent perturbation. A is A' or A'' as the response requires.
-        B_oo = F_alpha[o, o] + oe.contract('em,iejm->ij', U[v, o], A.swapaxes(1, 2)[o, v, o, o])
-        B_vv = F_alpha[v, v] + oe.contract('em,aebm->ab', U[v, o], A.swapaxes(1, 2)[v, v, v, o])
-        if S_alpha is not None:
-            B_oo -= oe.contract('ij,jj->ij', S_alpha[o, o], F[o, o])
-            B_oo -= 0.5 * oe.contract('mn,imjn->ij', S_alpha[o, o], A.swapaxes(1, 2)[o, o, o, o])
-            B_vv -= oe.contract('ab,bb->ab', S_alpha[v, v], F[v, v])
-            B_vv -= 0.5 * oe.contract('mn,ambn->ab', S_alpha[o, o], A.swapaxes(1, 2)[v, o, v, o])
-        U[o, o] = B_oo / D_oo
-        U[v, v] = B_vv / D_vv
+        # dF_pq/d alpha = 0 for p != q in the same block (canonical orbitals), with A' or A'' as the response requires
+        # and the overlap terms only for a (real) basis-dependent perturbation:
+        #   (eps_j - eps_i) U_ij = F^alpha_ij + sum_em U_em A_iejm - S^alpha_ij eps_j - (1/2) sum_mn S^alpha_mn A'_imjn
+        #   (eps_b - eps_a) U_ab = F^alpha_ab + sum_em U_em A_aebm - S^alpha_ab eps_b - (1/2) sum_mn S^alpha_mn A'_ambn
+        if S_alpha is None:
+            U[o, o] = (F_alpha[o, o] + oe.contract('em,iejm->ij', U[v, o], A[o, v, o, o])) / D_oo
+            U[v, v] = (F_alpha[v, v] + oe.contract('em,aebm->ab', U[v, o], A[v, v, v, o])) / D_vv
+        else:
+            U[o, o] = (F_alpha[o, o] + oe.contract('em,iejm->ij', U[v, o], A[o, v, o, o])
+                       - oe.contract('ij,jj->ij', S_alpha[o, o], F[o, o])
+                       - 0.5 * oe.contract('mn,imjn->ij', S_alpha[o, o], A[o, o, o, o])) / D_oo
+            U[v, v] = (F_alpha[v, v] + oe.contract('em,aebm->ab', U[v, o], A[v, v, v, o])
+                       - oe.contract('ab,bb->ab', S_alpha[v, v], F[v, v])
+                       - 0.5 * oe.contract('mn,ambn->ab', S_alpha[o, o], A[v, o, v, o])) / D_vv
         # The diagonal is fixed by orthonormality alone: 2 Re U_pp = -S_pp, and the free phase Im U_pp is set to 0.
         diagonal = -0.5 * np.diag(S_alpha) if S_alpha is not None else 0.0
         U[np.diag_indices(nbf)] = diagonal
@@ -100,17 +103,10 @@ class AnalyticDerivative:
     Parameters
     ----------
     parameters : dict
-        Calculation parameters (see :func:`apyib.energy.energy`).
+        Calculation parameters (see apyib.energy.energy).
     """
 
     def __init__(self, parameters):
-        """Run a single RHF SCF and store the converged wavefunction.
-
-        Parameters
-        ----------
-        parameters : dict
-            Calculation parameters (see :func:`apyib.energy.energy`).
-        """
         self.parameters = parameters
         self.H = Hamiltonian(parameters)
         self.wfn = hf_wfn(self.H)
@@ -172,7 +168,7 @@ class AnalyticDerivative:
             h=h, ERI=ERI, F=F, mints=mints,
         )
 
-    def _build_cphf_kernel(self, mo_basis_bundle, response):
+    def _build_orbital_hessian(self, mo_basis_bundle, response):
         """Build the orbital Hessian of a perturbation and invert its virtual-occupied block.
 
         Parameters
@@ -185,29 +181,35 @@ class AnalyticDerivative:
         Returns
         -------
         types.SimpleNamespace
-            ``response``; ``A``, shape (nbf, nbf, nbf, nbf), stored so that A[a, i, b, j] = s (2<ab|ij> - <ab|ji>) +
-            (2<aj|ib> - <aj|bi>) with s = +1 (A', real) or -1 (A'', imaginary); and ``G``, the inverse of
-            (eps_a - eps_i) delta + A[v, o, v, o], shape (nv*no, nv*no).
+            ``response``; ``A``, shape (nbf, nbf, nbf, nbf), the orbital Hessian A'_pqrs (real) or A''_pqrs
+            (imaginary), its virtual pair a, b and occupied pair i, j extended to all orbitals; and ``G_inverse``, shape
+            (nv*no, nv*no), the inverse of G_abij = (eps_b - eps_j) delta_ab delta_ij + A_abij with rows (a, i) and
+            columns (b, j).
         """
         # A' and A'' depend only on whether the perturbation is imaginary, so each is built once per MO basis and
         # shared by every perturbation of that kind.
         orbital_hessians = mo_basis_bundle.__dict__.setdefault('orbital_hessians', {})
         if response.imaginary not in orbital_hessians:
             no, nv, o, v = mo_basis_bundle.no, mo_basis_bundle.nv, mo_basis_bundle.o, mo_basis_bundle.v
-            ERI, F = mo_basis_bundle.ERI, mo_basis_bundle.F
-            # The U* coupling enters with U* = +U (real) or -U (imaginary); see OrbitalResponse.
-            coupling_sign = -1 if response.imaginary else +1
-            J_K = 2 * ERI - ERI.swapaxes(2, 3)
-            A = (coupling_sign * J_K + J_K.swapaxes(1, 3)).swapaxes(1, 2)
-            G = (oe.contract('ab,ij,aibj->aibj', np.eye(nv), np.eye(no),
-                             F[v, v].reshape(nv, 1, nv, 1) - F[o, o].reshape(1, no, 1, no))
-                 + A[v, o, v, o])
-            # Inverted once so each direction's U[v, o] is one matrix product.
-            orbital_hessians[response.imaginary] = (A, np.linalg.inv(G.reshape((nv * no, nv * no))))
-        A, G = orbital_hessians[response.imaginary]
-        return SimpleNamespace(response=response, A=A, G=G)
+            ERI, eps = mo_basis_bundle.ERI, self.wfn.eps  # ERI[p, q, r, s] = <pq|rs>
+            #   real:       A'_pqrs  = 2<pq|rs> - <pq|sr> + 2<ps|rq> - <ps|qr>
+            #   imaginary:  A''_pqrs = 2<ps|rq> - <ps|qr> - 2<pq|rs> + <pq|sr>
+            if response.imaginary:
+                A = (2 * ERI.transpose(0, 3, 2, 1) - ERI.transpose(0, 2, 3, 1)
+                     - 2 * ERI + ERI.swapaxes(2, 3))
+            else:
+                A = (2 * ERI - ERI.swapaxes(2, 3)
+                     + 2 * ERI.transpose(0, 3, 2, 1) - ERI.transpose(0, 2, 3, 1))
+            #   G_abij = (eps_b - eps_j) delta_ab delta_ij + A_abij
+            G = (oe.contract('ab,ij,bj->abij', np.eye(nv), np.eye(no), eps[v].reshape(-1, 1) - eps[o])
+                 + A[v, v, o, o])
+            # Inverted once, as a matrix with rows (a, i) and columns (b, j): each direction's U[v, o] is one product.
+            G_matrix = G.transpose(0, 2, 1, 3).reshape(nv * no, nv * no)
+            orbital_hessians[response.imaginary] = (A, np.linalg.inv(G_matrix))
+        A, G_inverse = orbital_hessians[response.imaginary]
+        return SimpleNamespace(response=response, A=A, G_inverse=G_inverse)
 
-    def _solve_cphf(self, mo_basis_bundle, kernel, F_alpha_all, S_alpha_all=None, orbitals='non-canonical',
+    def _solve_cphf(self, mo_basis_bundle, orbital_hessian, F_alpha_all, S_alpha_all=None, orbitals='non-canonical',
                     num_processes=1):
         """Solve the CPHF equations for any number of directions of one perturbation.
 
@@ -215,8 +217,8 @@ class AnalyticDerivative:
         ----------
         mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
-        kernel : types.SimpleNamespace
-            From _build_cphf_kernel; its response decides the real or imaginary form.
+        orbital_hessian : types.SimpleNamespace
+            From _build_orbital_hessian; its response decides the real or imaginary form.
         F_alpha_all : ndarray, shape (npert, nbf, nbf)
             Skeleton derivatives of the MO Fock matrix, one per direction (imaginary parts for an imaginary
             perturbation).
@@ -240,7 +242,7 @@ class AnalyticDerivative:
         NotImplementedError
             For an imaginary basis-dependent perturbation (GIAOs): its overlap terms are not yet derived.
         """
-        response = kernel.response
+        response = orbital_hessian.response
         if response.basis_dependent != (S_alpha_all is not None):
             raise ValueError(f"The {response.name} is {'' if response.basis_dependent else 'not '}basis dependent, "
                              f"so S_alpha_all must {'' if response.basis_dependent else 'not '}be given.")
@@ -251,18 +253,23 @@ class AnalyticDerivative:
             raise ValueError("The CPHF solver assumes real reference orbitals.")
 
         no, nv, o, v = mo_basis_bundle.no, mo_basis_bundle.nv, mo_basis_bundle.o, mo_basis_bundle.v
-        F = mo_basis_bundle.F
-        A, G = kernel.A, kernel.G
+        F, ERI, eps = mo_basis_bundle.F, mo_basis_bundle.ERI, self.wfn.eps  # ERI[p, q, r, s] = <pq|rs>
+        A = orbital_hessian.A
         F_alpha_all = np.asarray(F_alpha_all)
         S_alpha_all = None if S_alpha_all is None else np.asarray(S_alpha_all)
         npert = F_alpha_all.shape[0]
 
-        # Right-hand side B_ai = -F^alpha_ai + S^alpha_ai eps_i + (1/2) sum_jk S^alpha_kj A'_akij (real S symmetric).
-        B = -F_alpha_all[:, v, o]
-        if S_alpha_all is not None:
-            B = B + oe.contract('kai,ii->kai', S_alpha_all[:, v, o], F[o, o])
-            B = B + 0.5 * oe.contract('kmn,amin->kai', S_alpha_all[:, o, o], A.swapaxes(1, 2)[v, o, o, o])
-        U_vo_all = (G @ B.reshape(npert, nv * no).T).reshape(nv, no, npert)
+        # One right-hand side per direction n:
+        #   B_ai = -F^alpha_ai + S^alpha_ai eps_i + sum_jk S^alpha_jk (2<ak|ij> - <ak|ji>)
+        if S_alpha_all is None:
+            B = -F_alpha_all[:, v, o]
+        else:
+            B = (-F_alpha_all[:, v, o]
+                 + oe.contract('nai,i->nai', S_alpha_all[:, v, o], eps[o])
+                 + oe.contract('njk,akij->nai', S_alpha_all[:, o, o],
+                               2 * ERI[v, o, o, o] - ERI[v, o, o, o].swapaxes(2, 3)))
+        #   sum_bj G_abij U_bj = B_ai  ->  U_ai = sum_bj (G^-1)_(ai),(bj) B_bj
+        U_vo_all = (orbital_hessian.G_inverse @ B.reshape(npert, nv * no).T).reshape(nv, no, npert)
 
         solve_dependent_pairs = self.parameters.get('freeze_core', False) is True or orbitals == 'canonical'
         if solve_dependent_pairs:
@@ -330,7 +337,8 @@ class AnalyticDerivative:
             ``response``, the perturbations.OrbitalResponse; ``F``, shape (3, nbf, nbf), the skeleton Fock derivative,
             dH/d alpha in the MO basis (its imaginary part for an imaginary perturbation); and, for a basis-dependent
             perturbation, ``h`` (one-electron part of F), ``S`` (overlap), ``ERI`` (list of three <pq|rs>^alpha), and
-            ``half_S`` (<p|d q/d alpha>, Psi4's 'LEFT' half-derivative overlap). These are None otherwise.
+            ``half_S`` (<d p/d alpha|q>, Psi4's 'LEFT' half-derivative overlap, the derivative on the bra). These
+            are None otherwise.
 
         Notes
         -----
@@ -362,21 +370,25 @@ class AnalyticDerivative:
             skeleton.S = np.array([S[a].np for a in range(3)])
             skeleton.ERI = [ERI[a].np.swapaxes(1, 2) for a in range(3)]  # (pr|qs) -> <pq|rs>
             skeleton.half_S = np.array([half_S[a].np for a in range(3)])
-            # F^alpha_pq = h^alpha_pq + sum_i (2<pi|qi>^alpha - <pi|iq>^alpha)
-            skeleton.F = np.array([skeleton.h[a] + oe.contract('piqi->pq', 2 * g[:, o, :, o] - g.swapaxes(2, 3)[:, o, :, o])
+            #   F^alpha_pq = h^alpha_pq + sum_i (2<pi|qi>^alpha - <pi|iq>^alpha)
+            skeleton.F = np.array([skeleton.h[a]
+                                   + oe.contract('piqi->pq', 2 * g[:, o, :, o] - g.swapaxes(2, 3)[:, o, :, o])
                                    for a, g in enumerate(skeleton.ERI)])
         elif key == 'F_el':
             dipole = mo_basis_bundle.mints.ao_dipole()
+            #   F^E_beta_pq = -mu_pq,beta
             skeleton.F = np.array([to_mo(-dipole[a].np) for a in range(3)])
         elif key == 'F_mag':
             R_O = np.zeros(3) if origin is None else np.asarray(origin, dtype=float)
             L = mo_basis_bundle.mints.ao_angular_momentum()
             nabla = mo_basis_bundle.mints.ao_nabla()
+            #   Im F^B_beta_pq = (1/2) (L_beta + sum_gd eps_bgd R_O,g nabla_d)_pq
             skeleton.F = np.array([to_mo(0.5 * (L[b].np + sum(LEVI_CIVITA[b, g, d] * R_O[g] * nabla[d].np
                                                             for g in range(3) for d in range(3))))
                                    for b in range(3)])
         elif key == 'F_mom':
             nabla = mo_basis_bundle.mints.ao_nabla()
+            #   Im F^A_alpha_pq = -nabla_pq,alpha
             skeleton.F = np.array([to_mo(-nabla[a].np) for a in range(3)])
         elif key == 'P_nuc':
             # Gamma at P = 0; built once, since the grid is the expensive part.
@@ -384,18 +396,19 @@ class AnalyticDerivative:
                 self.phase_space_coupling = compute_phase_space_coupling(self.parameters, self.H.molecule,
                                                                          self.H.basis_set, self.H.S)
             coupling = self.phase_space_coupling
+            #   Im F^P_lambda,alpha_pq = -Gamma_lambda,alpha,pq / M_lambda
             skeleton.F = np.array([to_mo(-coupling.Gamma[atom, a] / coupling.masses[atom]) for a in range(3)])
         return skeleton
 
-    def _fock_derivative(self, mo_basis_bundle, kernel, U, F_alpha, S_alpha=None):
+    def _fock_derivative(self, mo_basis_bundle, orbital_hessian, U, F_alpha, S_alpha=None):
         """Total derivative of the MO Fock matrix along one direction, from its CPHF response.
 
         Parameters
         ----------
         mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
-        kernel : types.SimpleNamespace
-            From _build_cphf_kernel, for the perturbation U responds to.
+        orbital_hessian : types.SimpleNamespace
+            From _build_orbital_hessian, for the perturbation U responds to.
         U : ndarray, shape (nbf, nbf)
             CPHF response from _solve_cphf (imaginary part for an imaginary perturbation).
         F_alpha : ndarray, shape (nbf, nbf)
@@ -415,32 +428,36 @@ class AnalyticDerivative:
         k occupied. With orthonormality the occupied part of the sum over r becomes -(1/2) sum S^alpha_mn A'_imjn, and
         the virtual part sum_em U_em A_iejm, which is the form evaluated here.
         """
-        if kernel.response.basis_dependent != (S_alpha is not None):
-            raise ValueError(f"The {kernel.response.name} is {'' if kernel.response.basis_dependent else 'not '}basis "
-                             f"dependent, so S_alpha must {'' if kernel.response.basis_dependent else 'not '}be given.")
-        o, v, A, eps = mo_basis_bundle.o, mo_basis_bundle.v, kernel.A, self.wfn.eps
+        response = orbital_hessian.response
+        if response.basis_dependent != (S_alpha is not None):
+            raise ValueError(f"The {response.name} is {'' if response.basis_dependent else 'not '}basis "
+                             f"dependent, so S_alpha must {'' if response.basis_dependent else 'not '}be given.")
+        o, v, A, eps = mo_basis_bundle.o, mo_basis_bundle.v, orbital_hessian.A, self.wfn.eps
         # U* = +U (real) or -U (imaginary).
-        conjugate_sign = -1 if kernel.response.imaginary else +1
+        conjugate_sign = -1 if response.imaginary else +1
+        # The overlap term only for a (real) basis-dependent perturbation:
+        #   dF_ij = F^alpha_ij + U_ij eps_i + U*_ji eps_j + sum_em U_em A_iejm - (1/2) sum_mn S^alpha_mn A'_imjn
+        #   dF_ab = F^alpha_ab + U_ab eps_a + U*_ba eps_b + sum_em U_em A_aebm - (1/2) sum_mn S^alpha_mn A'_ambn
+        #   dF_ai = dF_ia = 0
+        S_oo = np.zeros_like(F_alpha[o, o]) if S_alpha is None else S_alpha[o, o]
         dF = np.zeros((mo_basis_bundle.nbf, mo_basis_bundle.nbf), dtype=np.result_type(U, F_alpha))
-        for block, A_block in ((o, A.swapaxes(1, 2)[o, v, o, o]), (v, A.swapaxes(1, 2)[v, v, v, o])):
-            dF[block, block] = (F_alpha[block, block]
-                                + U[block, block] * eps[block].reshape(-1, 1)
-                                + conjugate_sign * U[block, block].T * eps[block]
-                                + oe.contract('em,peqm->pq', U[v, o], A_block))
-        if S_alpha is not None:
-            dF[o, o] -= 0.5 * oe.contract('mn,imjn->ij', S_alpha[o, o], A.swapaxes(1, 2)[o, o, o, o])
-            dF[v, v] -= 0.5 * oe.contract('mn,ambn->ab', S_alpha[o, o], A.swapaxes(1, 2)[v, o, v, o])
+        dF[o, o] = (F_alpha[o, o] + U[o, o] * eps[o].reshape(-1, 1) + conjugate_sign * U[o, o].T * eps[o]
+                    + oe.contract('em,iejm->ij', U[v, o], A[o, v, o, o])
+                    - 0.5 * oe.contract('mn,imjn->ij', S_oo, A[o, o, o, o]))
+        dF[v, v] = (F_alpha[v, v] + U[v, v] * eps[v].reshape(-1, 1) + conjugate_sign * U[v, v].T * eps[v]
+                    + oe.contract('em,aebm->ab', U[v, o], A[v, v, v, o])
+                    - 0.5 * oe.contract('mn,ambn->ab', S_oo, A[v, o, v, o]))
         return dF
 
-    def _eri_derivative(self, mo_basis_bundle, kernel, U, ERI_alpha=None):
+    def _eri_derivative(self, mo_basis_bundle, orbital_hessian, U, ERI_alpha=None):
         """Total derivative of the MO two-electron integrals <pq|rs> along one direction.
 
         Parameters
         ----------
         mo_basis_bundle : types.SimpleNamespace
             MO-basis quantities from _setup_mo_basis.
-        kernel : types.SimpleNamespace
-            From _build_cphf_kernel, for the perturbation U responds to.
+        orbital_hessian : types.SimpleNamespace
+            From _build_orbital_hessian, for the perturbation U responds to.
         U : ndarray, shape (nbf, nbf)
             CPHF response from _solve_cphf (imaginary part for an imaginary perturbation).
         ERI_alpha : ndarray, shape (nbf, nbf, nbf, nbf), optional
@@ -456,13 +473,15 @@ class AnalyticDerivative:
         d<pq|rs> = <pq|rs>^alpha + sum_t [U*_tp <tq|rs> + U*_tq <pt|rs> + U_tr <pq|ts> + U_ts <pq|rt>]: the bra orbitals
         enter conjugated.
         """
-        if kernel.response.basis_dependent != (ERI_alpha is not None):
-            raise ValueError(f"The {kernel.response.name} is {'' if kernel.response.basis_dependent else 'not '}basis "
-                             f"dependent, so ERI_alpha must {'' if kernel.response.basis_dependent else 'not '}be given.")
-        ERI = mo_basis_bundle.ERI
-        conjugate_sign = -1 if kernel.response.imaginary else +1
-        dERI = (conjugate_sign * (oe.contract('tp,tqrs->pqrs', U, ERI) + oe.contract('tq,ptrs->pqrs', U, ERI))
+        response = orbital_hessian.response
+        if response.basis_dependent != (ERI_alpha is not None):
+            raise ValueError(f"The {response.name} is {'' if response.basis_dependent else 'not '}basis "
+                             f"dependent, so ERI_alpha must {'' if response.basis_dependent else 'not '}be given.")
+        ERI = mo_basis_bundle.ERI  # ERI[p, q, r, s] = <pq|rs>
+        # U* = +U (real) or -U (imaginary).
+        conjugate_sign = -1 if response.imaginary else +1
+        #   d<pq|rs> = <pq|rs>^alpha + sum_t (U*_tp <tq|rs> + U*_tq <pt|rs> + U_tr <pq|ts> + U_ts <pq|rt>)
+        return ((0.0 if ERI_alpha is None else ERI_alpha)
+                + conjugate_sign * oe.contract('tp,tqrs->pqrs', U, ERI)
+                + conjugate_sign * oe.contract('tq,ptrs->pqrs', U, ERI)
                 + oe.contract('tr,pqts->pqrs', U, ERI) + oe.contract('ts,pqrt->pqrs', U, ERI))
-        if ERI_alpha is not None:
-            dERI = dERI + ERI_alpha
-        return dERI

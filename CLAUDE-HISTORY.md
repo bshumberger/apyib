@@ -2,6 +2,59 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2027-01-01 11:24 -- H2O2 canonical test in test_033 (branch `analytic-cphf`, uncommitted)
+
+- `test_h2o2_canonical_matches_finite_difference`: CID and CISD, AAT and VG APT, H2O2/STO-3G (moldict), canonical
+  orbitals, full normalization, against the `spatial_LU` finite difference at a step of 1e-6 for both perturbations
+  (Shumberger et al., CISD analytic AAT paper). Tolerance 1e-6, as the H2O tests; agreement ~3e-8.
+- `_finite_difference_tensor` takes `step` (default 0.0001) and `route` (default 'spatial'); existing tests unchanged.
+- Mutation: the canonical doubles-normalization U^F_ac term with its sign flipped fails all four new tests (the 56
+  H2O tests pass, confirming the gap). analytic_tensors.py restored from a copy. test_033: 79 passed.
+
+## 2026-12-31 22:03 -- Readability pass, analytic_tensors.py; literature citations (branch `analytic-cphf`, uncommitted)
+
+- perturbations.py and the AnalyticTensor Notes: citations of the lgoi_hf_vcd manuscript replaced by Amos, Jalkanen,
+  and Stephens, J. Phys. Chem. 92, 5571 (1988), Eqs. 3 (nuclear APT), 14 (VG APT, -2 i e hbar / m), 15 (AAT and its
+  nuclear term), with Stephens 1985 for the AAT.
+- The nuclear response enters every overlap term only as Ubar^R_pq = U^R_pq + <phi_q^R|phi_p>; compute_tensor now
+  builds it once per displacement and the overlap routines take `Ubar_R` in place of `U_R, half_S`.
+- Each overlap block returns one chain per orbital choice under a pseudo-equation (summed indices, t~ = 2t - t
+  swapped); `t2_tilde`, `dt2_dR_tilde`, `dt2_dF_tilde` named once; TPD markers kept on their terms.
+  The 86 pseudo-equation terms checked against the contractions by script (sign, factor, subscripts, quantities;
+  planted slips caught).
+- Docstrings fixed: Psi4's 'LEFT' half-derivative overlap is <d p/dR|q>, derivative on the bra (checked against a
+  finite difference of the mixed overlap, 3e-12); analytic_base and analytic_tensors said <p|d q/dR>. Numbers
+  unchanged -- the code always used it correctly. `__init__` docstring removed (dunder).
+- Analytic suites 014/018-022/024-026/032-034: 207 passed, 1 skipped. Mutations 14/16 caught; the two misses:
+  doubles-normalization canonical U^F_ac term is zero for H2O by symmetry (2e-3 for H2O2; test_033 compares H2O
+  only -- test gap, see CLAUDE-CURRENT); singles-singles TPD term t_kc U^F_fc Ubar^R_ik t_if vanishes identically
+  (symmetric t U^F t^T against antisymmetric Ubar^R_oo), so no test can see it.
+
+## 2026-12-31 21:31 -- Readability pass, CPHF side of analytic_base.py (branch `analytic-cphf`, uncommitted)
+
+- `_build_cphf_kernel` renamed `_build_orbital_hessian`; its result (`kernel`, `kernel_R`, `kernel_F`) is
+  `orbital_hessian` everywhere (analytic_base, analytic_hessian, analytic_tensors, test_032), and `G` is `G_inverse`.
+- The stored A is now in the notes' index order, A[p, q, r, s] = A'_pqrs or A''_pqrs, each written out unsimplified
+  in one expression; every `A.swapaxes(1, 2)` is gone. G_abij = (eps_b - eps_j) delta delta + A_abij is built
+  from the orbital energies and inverted as a matrix with rows (a, i), columns (b, j).
+- `_solve_cphf`: B_ai in the boxed unsimplified form, S^alpha_jk (2<ak|ij> - <ak|ji>), rather than the
+  real-symmetric (1/2) S A' form. The dependent-pair fill, `_fock_derivative` and `_eri_derivative` each give one
+  expression per equation with the pseudo-equation above; skeleton branches carry their F^alpha equation.
+- No Sphinx roles in the class docstring; `__init__` docstring removed (dunder). Notes citations removed from
+  perturbations.py (OrbitalResponse Notes) and test_032.
+- Analytic suites 014/018-022/024-026/032-034: 207 passed, 1 skipped (unchanged). Mutations 16/16 caught.
+
+## 2026-12-31 -- Readability pass, analytic_hessian.py (branch `analytic-cphf`, uncommitted; previous state a761458)
+
+- The coupling `J` (built from `coulomb`, `exchange_ji`, `exchange_qi`) is now the orbital Hessian `A`, written as the
+  unsimplified A' / A'' in one expression each; `coupled_y` is `A_U_y` (sum_qj A_pqij U^y_qj).
+- Pseudo-equation comments above each computation; `_second_derivative_element` returns one chain in the order of
+  the boxed formula; `_first_order_response` builds F and S from one list of skeletons and solves once (and
+  `compute_hessian` reuses the response when both perturbations are the same); `_nuclear_second_derivative` gives
+  each pair its own commented equation.
+- No references to the user's notes in code (user, 2026-12-31): removed from analytic_hessian.py and test_034.
+- test_034, test_014, test_022 and test_030's momentum test pass; mutations 16/16 caught.
+
 ## 2026-12-30 20:04 -- Stage H: imaginary and mixed pairs in EnergyHessian (branch `analytic-cphf`, uncommitted)
 
 - `analytic_hessian.py`: every perturbation of `ORBITAL_RESPONSE` accepted. The element formula moved into

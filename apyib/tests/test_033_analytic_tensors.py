@@ -30,13 +30,13 @@ def _parameters(molecule, freeze_core=False, method='RHF'):
             'F_mag': [0.0, 0.0, 0.0], 'F_mom': [0.0, 0.0, 0.0], 'max_iterations': 120}
 
 
-def _finite_difference_tensor(parameters, perturbation, normalization='full'):
+def _finite_difference_tensor(parameters, perturbation, normalization='full', step=0.0001, route='spatial'):
     E_list, T_list, C, basis = apyib.energy.energy(parameters)
     wfn = apyib.hf_wfn.hf_wfn(apyib.hamiltonian.Hamiltonian(parameters))
     displaced = apyib.fin_diff.finite_difference(parameters, basis, C).compute_displaced_wavefunctions(
-        perturbation, 0.0001, 0.0001)
+        perturbation, step, step)
     tensor = apyib.fin_diff_tensors.FiniteDifferenceTensor(parameters, perturbation, wfn, C, basis, T_list, displaced)
-    return tensor.compute_tensor('spatial', normalization)
+    return tensor.compute_tensor(route, normalization)
 
 
 @pytest.fixture(scope='module', params=METHODS)
@@ -61,6 +61,23 @@ def test_common_origin_matches_finite_difference(perturbation, orbitals, freeze_
     parameters = _parameters('H2O', freeze_core, method)
     electronic, nuclear = AnalyticTensor(parameters, perturbation).compute_tensor(normalization, orbitals)
     fd_electronic, fd_nuclear = _finite_difference_tensor(parameters, perturbation, normalization)
+    assert np.max(np.abs(electronic)) > 0.1
+    assert np.max(np.abs(electronic - fd_electronic)) < 1e-6
+    assert np.max(np.abs(nuclear - fd_nuclear)) < 1e-12
+
+
+@pytest.mark.parametrize('method', ['CID', 'CISD'])
+@pytest.mark.parametrize('perturbation', [MAGNETIC_FIELD, VECTOR_POTENTIAL], ids=['AAT', 'VG-APT'])
+def test_h2o2_canonical_matches_finite_difference(perturbation, method):
+    # H2O2 has no symmetry, so the canonical U^F_ac term of the doubles normalization, zero for H2O by symmetry, is
+    # nonzero here (about 2e-3 in the tensor). The finite difference takes a step of 1e-6 for both perturbations:
+    # at 1e-4 the nuclear-step truncation of the correlated part alone is up to 2e-4 for this molecule. The step is
+    # the one of Shumberger et al., "Analytic Computation of Vibrational Circular Dichroism Spectra Using
+    # Configuration Interaction Methods" (J. Phys. Chem. A), whose H2O2 comparison uses 1e-6.
+    psi4.core.be_quiet()
+    parameters = _parameters('H2O2', method=method)
+    electronic, nuclear = AnalyticTensor(parameters, perturbation).compute_tensor('full', 'canonical')
+    fd_electronic, fd_nuclear = _finite_difference_tensor(parameters, perturbation, step=1e-6, route='spatial_LU')
     assert np.max(np.abs(electronic)) > 0.1
     assert np.max(np.abs(electronic - fd_electronic)) < 1e-6
     assert np.max(np.abs(nuclear - fd_nuclear)) < 1e-12
