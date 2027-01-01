@@ -9,7 +9,7 @@ import numpy as np
 import psi4
 from apyib.energy import energy, phase_corrected_energy
 from apyib.utils import total_energy
-from apyib.perturbations import PERTURBED_PARAMETERS, PER_ATOM_PARAMETERS
+from apyib.perturbations import PERTURBED_PARAMETERS, PER_ATOM_PARAMETERS, get_field
 
 
 @dataclass
@@ -92,7 +92,7 @@ def displace(parameters, steps):
     -----
     Nuclear steps are added to the reference Cartesian geometry (bohr) and only then written back as a Psi4 geometry
     string, so a doubly displaced geometry carries no rounding from an intermediate string. A nuclear momentum step on
-    parameters without P_nuc starts from zero momentum on every atom.
+    parameters without P_nuc starts from zero momentum on every atom, and a field step on parameters without that field starts from zero field.
     """
     displaced = copy.deepcopy(parameters)
     nuclear_steps = []
@@ -108,7 +108,10 @@ def displace(parameters, steps):
                 displaced['P_nuc'] = [[0.0, 0.0, 0.0] for _ in range(n // 3)]
             displaced['P_nuc'][component // 3][component % 3] += step
         else:
-            displaced[key][component] += step
+            # A field left out of the parameters starts from zero, as the nuclear momentum does.
+            field = list(get_field(displaced, key))
+            field[component] += step
+            displaced[key] = field
 
     if nuclear_steps:
         molecule = psi4.geometry(parameters['geom'])

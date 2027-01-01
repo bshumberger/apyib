@@ -2,6 +2,21 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2027-01-01 15:29 -- Optional fields (branch `feat/optional-fields`, from `fix/small-bugs`, commit e68d04d)
+
+- The fields F_el, F_mag, F_mom are optional, like P_nuc: left out, or None, is no field. New
+  `perturbations.get_field(parameters, key)` returns the field as a 3-vector (zeros when absent or None; raises for
+  a non-field key or a wrong shape) and `perturbations.FIELD_PARAMETERS` names the three fields.
+- hamiltonian.py reads the three fields through it (the E_nuc -mu^n.F, -F.mu, -B.mu_mag, -i A.nabla and -m^n.B
+  terms); utils.py's Psi4 reference run too. fin_diff.displace starts a field step from zero when the field is
+  absent, as it does for P_nuc.
+- analytic_base.py: the zero-field check reads the fields through get_field (a None field used to raise, since
+  np.asarray(None) != 0 is true); its local FIELD_PARAMETERS (which also held P_nuc) is gone, P_nuc checked apart.
+- config.py: F_el and F_mag no longer required; the three fields default to None. Note: nothing in the package
+  calls `validate_parameters` today.
+- test_037_optional_fields.py: 11 tests. Mutations 9/9 caught (the vector-potential sign by test_032/033, not by
+  the three suites run first); restored from copies. Existing test parameter dicts left with explicit zeros.
+
 ## 2027-01-01 15:14 -- Three small bugs (branch `fix/small-bugs`, commit 65b0f1a)
 
 - freq.py: `compute_freq_from_input` tested `if PS == None:`, a name removed earlier, so every call without a

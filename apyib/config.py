@@ -2,14 +2,15 @@
 
 _REQUIRED_KEYS = (
     'geom', 'basis', 'method', 'e_convergence', 'd_convergence',
-    'DIIS', 'freeze_core', 'F_el', 'F_mag', 'max_iterations',
+    'DIIS', 'freeze_core', 'max_iterations',
 )
 
 _VALID_METHODS = (
     'RHF', 'MP2', 'CID', 'CISD', 'MP2_SO', 'CID_SO', 'CISD_SO', 'CCSD_SO',
 )
 
-# Optional keys and their defaults; all default to None so existing .get() calls are unaffected.
+# Optional keys and their defaults; all default to None so existing .get() calls are unaffected. The fields
+# (F_el, F_mag, F_mom) are optional like the nuclear momentum: None is no field (perturbations.get_field).
 _OPTIONAL_DEFAULTS = {
     'isotopes': None,
     'P_nuc': None,
@@ -18,7 +19,9 @@ _OPTIONAL_DEFAULTS = {
     'ps_bf_partitioning_factor(sigma)': None,
     'magnetic_gauge_origin': None,
     'gauge_origin': None,
-    'F_mom': [0.0, 0.0, 0.0],
+    'F_el': None,
+    'F_mag': None,
+    'F_mom': None,
 }
 
 

@@ -9,7 +9,7 @@ from apyib.hamiltonian import Hamiltonian
 from apyib.hf_wfn import hf_wfn
 from apyib.utils import get_slices
 from apyib.integrals import compute_phase_space_coupling
-from apyib.perturbations import LEVI_CIVITA, ORBITAL_RESPONSE
+from apyib.perturbations import FIELD_PARAMETERS, LEVI_CIVITA, ORBITAL_RESPONSE, get_field
 
 # Smallest orbital-energy gap (E_h) allowed between a pair whose response is solved from the gap (the dependent pairs:
 # every occupied-occupied and virtual-virtual pair for canonical orbitals). Those U grow as 1/gap and the analytic
@@ -18,9 +18,6 @@ from apyib.perturbations import LEVI_CIVITA, ORBITAL_RESPONSE
 # 1.6e-7) fall below it; the genuine near-degeneracies in the test molecules (H2O2 lone pairs, 1.6e-4) do not.
 DEGENERACY_THRESHOLD = 1e-5
 
-# Parameters that must be zero: the analytic derivatives are taken at zero field and zero nuclear momentum, where the
-# skeleton derivatives of hamiltonian.py are the full ones.
-FIELD_PARAMETERS = ('F_el', 'F_mag', 'F_mom', 'P_nuc')
 
 
 def _fill_orbital_response(U_vo, A, F, D_oo, D_vv, no, nv, o, v, f_, o_, v_, response, F_alpha, S_alpha,
@@ -148,12 +145,19 @@ class AnalyticDerivative:
         Raises
         ------
         ValueError
-            If any of FIELD_PARAMETERS is nonzero.
+            If any field (perturbations.FIELD_PARAMETERS) or the nuclear momentum is nonzero.
+
+        Notes
+        -----
+        The analytic derivatives are taken at zero field and zero nuclear momentum, where the skeleton derivatives of
+        hamiltonian.py are the full ones. A field or momentum left out of the parameters is zero.
         """
-        for key in FIELD_PARAMETERS:
-            if np.any(np.asarray(self.parameters.get(key, 0.0)) != 0):
-                raise ValueError(f"{derivative.name}: the analytic derivatives are taken at zero field and zero "
-                                 f"nuclear momentum, but {key} is nonzero.")
+        nonzero = [key for key in FIELD_PARAMETERS if np.any(get_field(self.parameters, key))]
+        if self.parameters.get('P_nuc') is not None and np.any(np.asarray(self.parameters['P_nuc'], dtype=float)):
+            nonzero.append('P_nuc')
+        if nonzero:
+            raise ValueError(f"{derivative.name}: the analytic derivatives are taken at zero field and zero "
+                             f"nuclear momentum, but {nonzero[0]} is nonzero.")
 
     def _check_no_giao(self, derivative):
         """Raise for a magnetic-field derivative with GIAOs.
