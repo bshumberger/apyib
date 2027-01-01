@@ -158,6 +158,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The minimum is now Python 3.11; CI tests 3.11 and 3.12.
 
 ### Fixed
+- Tests could fail with Psi4's PSIO_ERROR 18 when an earlier test in the same worker left Psi4 scratch files;
+  every test now starts from clean scratch files (apyib/tests/conftest.py).
 - `frequency.compute_freq_from_input` without a momentum Hessian raised NameError.
 - A numpy array for `P_nuc` raised in the SCF's check for whether it is given.
 - A `gauge_origin` given without `magnetic_gauge_origin='distributed-origin'` was silently ignored; it now
