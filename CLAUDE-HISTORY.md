@@ -2,7 +2,7 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
-## 2027-01-01 15:29 -- Optional fields (branch `feat/optional-fields`, from `fix/small-bugs`, uncommitted)
+## 2027-01-01 15:29 -- Optional fields (branch `feat/optional-fields`, from `fix/small-bugs`, commit e68d04d)
 
 - The fields F_el, F_mag, F_mom are optional, like P_nuc: left out, or None, is no field. New
   `perturbations.get_field(parameters, key)` returns the field as a 3-vector (zeros when absent or None; raises for

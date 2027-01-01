@@ -180,7 +180,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       reviews afterwards rather than approving each change. Order: analytic_hessian.py (done, commit 6ba8940; revert
       point a761458) -> CPHF side of analytic_base.py (done 2026-12-31 21:31, commit 6ba8940) -> analytic_tensors.py
       (done 2026-12-31 22:03, commit 6ba8940). Citations of the user's notes/manuscripts: none left in apyib/.
-- [x] Done (2027-01-01 15:29, branch `feat/optional-fields`, uncommitted, awaiting user review): optional fields
+- [x] Done (2027-01-01 15:29, branch `feat/optional-fields`, commit e68d04d): optional fields
       F_el, F_mag, F_mom (`perturbations.get_field`); test_037. Next: convergence (ConvergenceError,
       `e_convergence_correlated`, `r_convergence`, defaults from the SCF values), then the shared ERI transform.
 - [ ] Open (2027-01-01): `config.validate_parameters` is called nowhere in the package, so its required keys and
