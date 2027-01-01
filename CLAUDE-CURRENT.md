@@ -33,7 +33,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       - (Fixed in B) The LG electric field and the vector potential fed CPHF the negative of dH/d alpha.
       - `compute_RHF_Hessian_opt` crashes with frozen core (its ERI covers active orbitals only, F shape 7 vs 6 on
         H2O/STO-3G). Untested; relevant to stage G.
-- [x] Fixed (2027-01-01 15:14, branch `fix/small-bugs`, uncommitted; test_036): `freq.py:232` still tested `if PS == None:`, a name removed in d7453e0 (left behind when the
+- [x] Fixed (2027-01-01 15:14, branch `fix/small-bugs`, commit 65b0f1a; test_036): `freq.py:232` still tested `if PS == None:`, a name removed in d7453e0 (left behind when the
       first branch became `if momentum_Hessian is not None:`). Every Born-Oppenheimer call to
       `compute_freq_from_input` raises NameError. Fix: `if momentum_Hessian is None:` plus a test (none calls
       `compute_freq_from_input` today). Found running the phase-space VCD comparison.
@@ -58,7 +58,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       The rule lives once in `perturbations.compute_magnetic_gauge_origin`, used by the tensor and by the -m^n . B
       term in hamiltonian.py. test_033 checks the finite-difference nuclear part with the origin on each atom against
       1/4 eps (R - R_A) Z by hand; test_029 checks the rule. Mutations 5/5.
-- [x] Fixed (2027-01-01 15:14, branch `fix/small-bugs`, uncommitted; test_029): a `gauge_origin` without
+- [x] Fixed (2027-01-01 15:14, branch `fix/small-bugs`, commit 65b0f1a; test_029): a `gauge_origin` without
       `magnetic_gauge_origin == 'distributed-origin'` now raises ValueError in `compute_magnetic_gauge_origin`, which the
       Hamiltonian calls whether or not a field is on.
 - [x] Stage D (2026-12-21 17:48, committed): MP2 AAT and VG APT in `AnalyticTensor`, canonical and non-canonical term
@@ -233,7 +233,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       dependent pairs are solved, `analytic_base.py:264`), so the utils functions need a full-orbital option or the
       base keeps its own transform for that case; (2) RHF tests that run frozen core on and expect no change (test_034
       frozen-core tests, test_032 frozen core on/off, the RHF cases of test_011/012/033) become raise tests.
-- [x] Fixed (2027-01-01 15:14, branch `fix/small-bugs`, uncommitted; test_031): `hf_wfn.py:88` tested `parameters.get('P_nuc') != None`, which raises for a numpy
+- [x] Fixed (2027-01-01 15:14, branch `fix/small-bugs`, commit 65b0f1a; test_031): `hf_wfn.py:88` tested `parameters.get('P_nuc') != None`, which raises for a numpy
       array; a list works.
 - [ ] Later (needs GIAO integrals): derive the extra tensor terms for field-dependent orbitals. The CPHF side is already
       in the notes (skeleton terms kept in eq:cphf_general); the tensor side is not.

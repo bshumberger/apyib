@@ -2,7 +2,7 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
-## 2027-01-01 15:14 -- Three small bugs (branch `fix/small-bugs`, uncommitted)
+## 2027-01-01 15:14 -- Three small bugs (branch `fix/small-bugs`, commit 65b0f1a)
 
 - freq.py: `compute_freq_from_input` tested `if PS == None:`, a name removed earlier, so every call without a
   momentum Hessian raised NameError; now `if momentum_Hessian is None:`. New test_036: H2O2/STO-3G frequencies
