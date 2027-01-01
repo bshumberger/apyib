@@ -2,6 +2,17 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
+## 2027-01-01 16:42 -- Clean Psi4's scratch files before every test (branch `fix/psi4-scratch-files`, from main, commit 33683a8)
+
+- CI, macOS Python 3.12 only, since the fix/small-bugs merge: test_035 `test_against_psi4[H2O2-6-31G*]` failed inside
+  Psi4's own SCF gradient. Reproduced locally by running test_030 and then that test in one process: PSIO_ERROR 18
+  ("Incorrect block end address"), a stale Psi4 scratch file from test_030's Psi4 MP2 gradient. Which tests share an
+  xdist worker depends on the split, which the new tests of fix/small-bugs changed.
+- New apyib/tests/conftest.py: an autouse fixture runs psi4.core.clean() before every test. The failing pair passes
+  with it (24 passed) and fails without it.
+- Separately (not diagnosed, no log access): the ubuntu jobs of the feat/optional-fields PR run stayed in the test
+  step for 45+ minutes, against 10-18 minutes before.
+
 ## 2027-01-01 15:29 -- Optional fields (branch `feat/optional-fields`, from `fix/small-bugs`, commit e68d04d)
 
 - The fields F_el, F_mag, F_mom are optional, like P_nuc: left out, or None, is no field. New
