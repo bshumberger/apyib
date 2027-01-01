@@ -4,7 +4,7 @@ import psi4
 import numpy as np
 import opt_einsum as oe
 from apyib.integrals import compute_nuclear_masses, compute_phase_space_coupling
-from apyib.perturbations import LEVI_CIVITA, compute_magnetic_gauge_origin
+from apyib.perturbations import LEVI_CIVITA, compute_magnetic_gauge_origin, get_field
 
 class Hamiltonian(object):
     """
@@ -18,9 +18,10 @@ class Hamiltonian(object):
         ----------
         parameters : dict
             Calculation parameters.  Required keys: ``'geom'``, ``'basis'``,
-            ``'freeze_core'``, ``'F_el'``, ``'F_mag'``.  Optional keys:
-            ``'isotopes'``, ``'magnetic_gauge_origin'``, ``'gauge_origin'``,
-            ``'F_mom'``, ``'P_nuc'`` (nuclear momentum, natom x 3; a nonzero value
+            ``'freeze_core'``.  Optional keys: ``'isotopes'``,
+            ``'magnetic_gauge_origin'``, ``'gauge_origin'``, the fields ``'F_el'``,
+            ``'F_mag'``, ``'F_mom'`` (three components each; left out or None is no
+            field), and ``'P_nuc'`` (nuclear momentum, natom x 3; a nonzero value
             needs the grid and locality keys of integrals.compute_phase_space_coupling).
 
         Attributes
@@ -72,14 +73,12 @@ class Hamiltonian(object):
         # Checked whether or not a field is on, so a gauge origin that would be ignored is caught where it is given.
         compute_magnetic_gauge_origin(parameters)
 
-        # Checking for fields.
-        E_field = False
-        M_field = False
-        for alpha in range(3):
-            if parameters['F_el'][alpha] != 0.0:
-                E_field = True
-            if parameters['F_mag'][alpha] != 0.0:
-                M_field = True
+        # The fields, each zero when it is not given; only a nonzero field adds its terms.
+        electric_field = get_field(parameters, 'F_el')
+        magnetic_field = get_field(parameters, 'F_mag')
+        vector_potential = get_field(parameters, 'F_mom')
+        E_field = bool(np.any(electric_field))
+        M_field = bool(np.any(magnetic_field))
 
         # Electric dipole AO integrals.
         if E_field == True:
@@ -115,25 +114,21 @@ class Hamiltonian(object):
                         for delta in range(3):
                             self.mu_mag[beta] += -0.5j * eps[beta, gamma, delta] * R_O[gamma] * self.nabla[delta]
 
-        # Compute the nuclear repulsion energy.
-        F_el = [0.0, 0.0, 0.0]
-        for alpha in range(3):
-            F_el[alpha] += parameters['F_el'][alpha] * -1
-        self.E_nuc = self.molecule.nuclear_repulsion_energy(F_el)
+        # Compute the nuclear repulsion energy, with -mu^n . F (Psi4 takes the field with the opposite sign).
+        self.E_nuc = self.molecule.nuclear_repulsion_energy(list(-electric_field))
 
         # Add electric and magnetic potentials to the core Hamiltonian.
         for alpha in range(3):
             if E_field == True:
-                self.V =  self.V - parameters['F_el'][alpha] * self.mu_el[alpha]
+                self.V =  self.V - electric_field[alpha] * self.mu_el[alpha]
             if M_field == True:
-                self.V =  self.V - parameters['F_mag'][alpha] * self.mu_mag[alpha]
+                self.V =  self.V - magnetic_field[alpha] * self.mu_mag[alpha]
 
         # Vector potential (momentum) perturbation for VG APT finite-difference.
-        F_mom = parameters.get('F_mom', [0.0, 0.0, 0.0])
-        if any(F_mom):
+        if np.any(vector_potential):
             nabla_ao = mints.ao_nabla()
             for alpha in range(3):
-                self.V = self.V - 1j * F_mom[alpha] * nabla_ao[alpha].np
+                self.V = self.V - 1j * vector_potential[alpha] * nabla_ao[alpha].np
 
         # ======================== Nuclear Momentum (Phase Space) ========================
         # The phase-space Hamiltonian is sum_A (P_A - i Gamma_A)^2 / 2M_A + H_el (Tao et al., J. Chem. Phys. 162, 144111
@@ -160,4 +155,4 @@ class Hamiltonian(object):
                 R = np.array(self.molecule.geometry().np) - compute_magnetic_gauge_origin(parameters)
                 Z = np.array([self.molecule.Z(A) for A in range(self.molecule.natom())])
                 nuclear_magnetic_moment = oe.contract('bgd,a,ag,ad->b', LEVI_CIVITA, Z / (2.0 * M), R, P_nuc)
-                self.E_nuc -= nuclear_magnetic_moment @ np.asarray(parameters['F_mag'], dtype=float)
+                self.E_nuc -= nuclear_magnetic_moment @ magnetic_field

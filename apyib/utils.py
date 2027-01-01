@@ -3,6 +3,7 @@
 import numpy as np
 import psi4
 import opt_einsum as oe
+from apyib.perturbations import get_field
 
 
 
@@ -21,10 +22,8 @@ def run_psi4(parameters, method='RHF'):
     molecule.fix_com(True)
     molecule.update_geometry()
 
-    # Modify the Psi4 input to deal with electric field perturbations rather than scalar perturbations.
-    F_el = [0.0, 0.0, 0.0]
-    for axis in range(3):
-        F_el[axis] += parameters['F_el'][axis] * -1
+    # Psi4 takes the electric field with the opposite sign; zero when no field is given.
+    F_el = list(-get_field(parameters, 'F_el'))
 
     # Set the basis set, convergence criteria, and perturbation for the calculation.
     psi4.set_options({'basis': parameters['basis'],

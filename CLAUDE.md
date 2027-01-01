@@ -45,11 +45,11 @@ parameters = {
     'd_convergence': 1e-12,
     'DIIS': True,
     'freeze_core': False,
-    'F_el': [0.0, 0.0, 0.0],   # Electric field perturbation
-    'F_mag': [0.0, 0.0, 0.0],  # Magnetic field perturbation
-    'F_mom': [0.0, 0.0, 0.0],  # Momentum (nabla) perturbation, for finite-difference VG APTs
     'max_iterations': 120,
     # Optional:
+    'F_el': [0.0, 0.0, 0.0],   # Electric field; left out or None is no field (perturbations.get_field)
+    'F_mag': [0.0, 0.0, 0.0],  # Magnetic field; likewise
+    'F_mom': [0.0, 0.0, 0.0],  # Vector potential (nabla), for finite-difference VG APTs; likewise
     'isotopes': {atom_idx: mass},  # Isotopic substitutions
     'P_nuc': ...,                  # Nuclear momentum, natom x 3; nonzero switches on the phase-space coupling
                                    # (also needs 'spherical_grid_points', 'radial_grid_points', 'grid_pruning_scheme')
@@ -305,6 +305,8 @@ The analytic RHF, MP2, CID, and CISD tensors are covered by `test_033_analytic_t
 Finite-difference AAT coverage lives in `test_011_AAT.py` (including the LU routes, for the VG APT too), `test_012_AAT_SO.py`, and `test_013_AAT_parallel.py`; `test_029_perturbations.py` checks the nuclear terms by hand.
 
 The energy-derivative driver is covered by `test_030_fin_diff_energy_derivatives.py`: stencil tests against a known quadratic energy (exact derivatives, including the distributed-origin rows), the displaced-state energies keeping their type (float64 for a real calculation, complex128 in a magnetic field with an imaginary part at rounding), `displace`, `EnergyDerivative` and the driver's errors, plus the nuclear gradient (driver and displaced states) against Psi4, the magnetic-field gradient (zero by time reversal), the momentum Hessian against the analytic one, and recorded regression values for the phase-space AATs (no independent route exists for those).
+
+The optional fields are covered by `test_037_optional_fields.py` (`get_field`; a field left out, None, or zero building the same Hamiltonian term by term; energies, `displace`, the finite-difference dipole and the analytic zero-field check without any field keys).
 
 The frequencies are covered by `test_036_frequency.py` (H2O2/STO-3G at its RHF minimum against Psi4's harmonic frequencies).
 
