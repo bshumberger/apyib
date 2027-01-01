@@ -52,7 +52,7 @@ class cc_wfn(object):
 
         # Set up MO one- and two-electron integrals.
         self.F_MO, E_fc = compute_F_MO(self.parameters, self.wfn, self.C_list)
-        self.ERI_MO = compute_ERI_MO(self.parameters, self.wfn, self.C_list)
+        self.ERI_MO = compute_ERI_MO(self.wfn.H.ERI, self.wfn.C[:, self.C_list[3]])  # <pq|rs>, active orbitals
 
 
 
@@ -117,13 +117,10 @@ class cc_wfn(object):
         v_ = self.I_list[2]
 
         # Compute F_MO in spin-orbital basis.
-        F_SO = compute_F_SO(self.wfn, self.F_MO)
+        F_SO = compute_F_SO(self.F_MO)
 
         # Compute ERI_MO in spin-orbital basis.
-        ERI_SO = compute_ERI_SO(self.wfn, self.ERI_MO)
-
-        # Swap axes for Dirac notation.
-        ERI_SO = ERI_SO.swapaxes(1,2)       # (pr|qs) -> <pq|rs>
+        ERI_SO = compute_ERI_SO(self.ERI_MO)
 
         # Antisymmetrized two-electron integrals, <pq||rs> = <pq|rs> - <pq|sr>.
         # The CCSD residuals reference these in nearly every term, so they are

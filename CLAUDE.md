@@ -80,7 +80,7 @@ parameters = {
 | `freq.py` | `frequency` | Computes vibrational frequencies from position and/or momentum Hessians |
 | `vcd.py` | `vcd`, `compute_distributed_origin_term()` | Combines Hessian + APTs + AATs (electronic and nuclear parts) to produce VCD spectral intensities; `compute_vcd_from_input(..., gauge)` refers a distributed-origin AAT to the coordinate origin with (1/4) eps Y P (Stephens 1987, Eqs. 26 and 31). The LGOI routine is common-origin only: the distributed-origin rotational strength has no origin dependence to remove (Eq. 30) |
 | `integrals.py` | `one_electron_integral()`, `compute_phase_space_coupling()`, `compute_nuclear_masses()` | Manual (non-Psi4) computation of AO integrals (overlap, dipole, nabla, angular momentum, kinetic, potential); the basis-free phase-space coupling Gamma (Tao et al., JCP 162, 144111 (2025)) on a Psi4 DFT grid, returned as `PhaseSpaceCoupling` |
-| `utils.py` | — | DIIS solvers, MO/SO integral transforms (`compute_F_MO`, `compute_ERI_MO`, `compute_F_SO`, `compute_ERI_SO`), MO overlap and phase correction for finite differences, `total_energy()`, `get_slices()`, `line_shape()` (standalone Lorentzian broadening helper for users plotting spectra) |
+| `utils.py` | — | DIIS solvers, MO/SO integral transforms (`compute_F_MO`; `compute_ERI_MO(ERI_AO, C)`, the one AO-to-MO two-electron transform, returning `<pq|rs>`, used by the wavefunctions and `_setup_mo_basis`; `compute_F_SO(F_MO)`, `compute_ERI_SO(ERI_MO)`, `<pq|rs>` in and out), MO overlap and phase correction for finite differences, `total_energy()`, `get_slices()`, `line_shape()` (standalone Lorentzian broadening helper for users plotting spectra) |
 
 ### Typical VCD Calculation Flow
 
@@ -307,6 +307,8 @@ The analytic RHF, MP2, CID, and CISD tensors are covered by `test_033_analytic_t
 Finite-difference AAT coverage lives in `test_011_AAT.py` (including the LU routes, for the VG APT too), `test_012_AAT_SO.py`, and `test_013_AAT_parallel.py`; `test_029_perturbations.py` checks the nuclear terms by hand.
 
 The energy-derivative driver is covered by `test_030_fin_diff_energy_derivatives.py`: stencil tests against a known quadratic energy (exact derivatives, including the distributed-origin rows), the displaced-state energies keeping their type (float64 for a real calculation, complex128 in a magnetic field with an imaginary part at rounding), `displace`, `EnergyDerivative` and the driver's errors, plus the nuclear gradient (driver and displaced states) against Psi4, the magnetic-field gradient (zero by time reversal), the momentum Hessian against the analytic one, and recorded regression values for the phase-space AATs (no independent route exists for those).
+
+The two-electron transform is covered by `test_039_eri_transform.py` (identity orbitals give the AO integrals reordered; complex orbitals against the definition; the SCF energy from the MO integrals; real-orbital symmetries; the active block; the spin-orbital integrals and Fock matrix by hand; <pp||rs> = 0).
 
 The convergence criteria are covered by `test_038_convergence.py` (`ConvergenceError`'s report; the correlated thresholds and their defaults; every solver raising: SCF, CID, CISD, their SO forms, CCSD, Lambda, the analytic CID and CISD responses; a real norm for complex amplitudes; the SCF untouched by the correlated thresholds).
 

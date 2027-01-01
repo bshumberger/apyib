@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from apyib.hamiltonian import Hamiltonian
 from apyib.hf_wfn import hf_wfn
 from apyib.utils import get_slices
+from apyib.utils import compute_ERI_MO
 from apyib.integrals import compute_phase_space_coupling
 from apyib.perturbations import FIELD_PARAMETERS, LEVI_CIVITA, ORBITAL_RESPONSE, get_field
 
@@ -242,13 +243,8 @@ class AnalyticDerivative:
         # Core one-electron Hamiltonian (kinetic + nuclear attraction) in the MO basis.
         h = oe.contract('mp,mn,nq->pq', np.conjugate(C), self.H.T + self.H.V, C)
 
-        # Transform the two-electron integrals from AO to MO, one index at a time
-        # so each quarter-transform is O(N^5) rather than a single O(N^8) contraction.
-        ERI = oe.contract('mnlg,gs->mnls', self.H.ERI, C)
-        ERI = oe.contract('mnls,lr->mnrs', ERI, np.conjugate(C))
-        ERI = oe.contract('nq,mnrs->mqrs', C, ERI)
-        ERI = oe.contract('mp,mqrs->pqrs', np.conjugate(C), ERI)
-        ERI = ERI.swapaxes(1, 2)  # chemist (pr|qs) -> physicist/Dirac <pq|rs>
+        # Two-electron integrals in the MO basis.
+        ERI = compute_ERI_MO(self.H.ERI, C)  # <pq|rs>, all orbitals
 
         # MO Fock matrix: F = h + sum_i (2<pi|qi> - <pi|iq>), the closed-shell
         # Coulomb (2J) minus exchange (K) contraction over occupied orbitals.

@@ -61,10 +61,7 @@ class mp2_wfn(object):
         v_ = self.I_list[2]
 
         # Compute MO electron repulsion integrals.
-        ERI_MO = compute_ERI_MO(self.parameters, self.wfn, self.C_list)
-
-        # Swap axes for Dirac notation.
-        ERI_MO = ERI_MO.swapaxes(1,2)                 # (pr|qs) -> <pq|rs>
+        ERI_MO = compute_ERI_MO(self.wfn.H.ERI, self.wfn.C[:, self.C_list[3]])
 
         # Initial T2 guess amplitude.
         t2 = ERI_MO.copy().swapaxes(0,2).swapaxes(1,3)[o_,o_,v_,v_] / self.D_ijab
@@ -97,11 +94,8 @@ class mp2_wfn(object):
         v_ = self.I_list[2]
 
         # Compute ERI in spin-orbital basis.
-        ERI_MO = compute_ERI_MO(self.parameters, self.wfn, self.C_list)
-        ERI_SO = compute_ERI_SO(self.wfn, ERI_MO)
-
-        # Swap axes for Dirac notation.
-        ERI_SO = ERI_SO.swapaxes(1,2)                 # (pr|qs) -> <pq|rs>
+        ERI_MO = compute_ERI_MO(self.wfn.H.ERI, self.wfn.C[:, self.C_list[3]])
+        ERI_SO = compute_ERI_SO(ERI_MO)
 
         # Initial T2 guess amplitude.
         t2 = (ERI_SO.copy().swapaxes(0,2).swapaxes(1,3)[o_,o_,v_,v_] - ERI_SO.copy().swapaxes(2,3).swapaxes(0,2).swapaxes(1,3)[o_,o_,v_,v_]) / D_ijab

@@ -322,8 +322,8 @@ def _parameters(**overrides):
 
 def _spin_orbital_integrals(parameters, wfn, wfn_CC):
     """The same F and G the solver builds internally."""
-    F = apyib.utils.compute_F_SO(wfn, wfn_CC.F_MO)
-    ERI = apyib.utils.compute_ERI_SO(wfn, wfn_CC.ERI_MO).swapaxes(1, 2)
+    F = apyib.utils.compute_F_SO(wfn_CC.F_MO)
+    ERI = apyib.utils.compute_ERI_SO(wfn_CC.ERI_MO)
     return F, ERI - ERI.swapaxes(2, 3)
 
 

@@ -6,8 +6,6 @@ import opt_einsum as oe
 import scipy.linalg as la
 from apyib.utils import run_psi4
 from apyib.perturbations import LEVI_CIVITA
-from apyib.utils import compute_F_SO
-from apyib.utils import compute_ERI_SO
 from apyib.hamiltonian import Hamiltonian
 from apyib.hf_wfn import hf_wfn
 from apyib.mp2_wfn import mp2_wfn
