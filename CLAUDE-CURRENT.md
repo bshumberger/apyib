@@ -176,9 +176,9 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       `compute_magnetic_gauge_origin` is used.
 - [ ] In progress (user, 2026-12-31): readability pass, code written like the derivation (notes' symbols, one visible
       expression per equation, pseudo-equation comments above it, no references to the user's notes in code). User
-      reviews afterwards rather than approving each change. Order: analytic_hessian.py (done, uncommitted; revert
-      point a761458) -> CPHF side of analytic_base.py (done 2026-12-31 21:31, uncommitted) -> analytic_tensors.py
-      (done 2026-12-31 22:03, uncommitted). Citations of the user's notes/manuscripts: none left in apyib/.
+      reviews afterwards rather than approving each change. Order: analytic_hessian.py (done, commit 6ba8940; revert
+      point a761458) -> CPHF side of analytic_base.py (done 2026-12-31 21:31, commit 6ba8940) -> analytic_tensors.py
+      (done 2026-12-31 22:03, commit 6ba8940). Citations of the user's notes/manuscripts: none left in apyib/.
 - [ ] TO-DO (2027-01-01, own branch after `analytic-cphf` is merged): one AO-to-MO two-electron transform in
       utils.py. The same four-step transform is written in `AnalyticDerivative._setup_mo_basis` and
       `utils.compute_ERI_MO`, and the (pr|qs) -> <pq|rs> swap is repeated after the call in mp2_wfn.py (spatial and
@@ -196,7 +196,7 @@ Branch created from a903dc3; rebase onto main after the consolidate-fd-tensors P
       occupied-virtual block is u_ia = u_ai - s_ia and the non-canonical blocks are +1/2 s (opposite sign to the
       real -1/2 S); the dependent-pair and dF overlap terms and the right-hand side B are not worked out. Psi4
       also lacks GIAO integrals, so a numerical check needs them from elsewhere.
-- [x] Done (2027-01-01 12:00, uncommitted, awaiting user review): analytic RHF energy gradients, `analytic_gradient.EnergyGradient`; test_035.
+- [x] Done (2027-01-01 12:00, commit ec3f47e): analytic RHF energy gradients, `analytic_gradient.EnergyGradient`; test_035.
       Then push `analytic-cphf` and open a PR into main (user wants the gradients on this branch first).
 - [x] Done (2027-01-01 11:24, committed 6ba8940): test gap in test_033 closed by
       test_h2o2_canonical_matches_finite_difference -- H2O2/STO-3G, canonical, full normalization, CID/CISD, AAT and

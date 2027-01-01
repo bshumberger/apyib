@@ -2,7 +2,7 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
-## 2027-01-01 12:14 -- Orbital response branches on the response, raises for GIAOs (branch `analytic-cphf`, uncommitted)
+## 2027-01-01 12:14 -- Orbital response branches on the response, raises for GIAOs (branch `analytic-cphf`, commit ec3f47e)
 
 - analytic_base.py `_fill_orbital_response` takes the `OrbitalResponse` in place of the bare `imaginary` flag and
   branches on its cases: occupied-virtual orthonormality (real basis independent / real basis dependent / imaginary
@@ -15,7 +15,7 @@ Code changes made with Claude. Newest first; dates absolute.
 - test_032: `test_builders_raise_at_the_point_of_the_mistake`. Mutations 5/5 caught; restored from a copy.
 - No numbers changed: suites 014/018-035 (not slow), 288 passed, 7 skipped (existing skip marks).
 
-## 2027-01-01 12:00 -- Analytic RHF energy first derivatives (branch `analytic-cphf`, uncommitted)
+## 2027-01-01 12:00 -- Analytic RHF energy first derivatives (branch `analytic-cphf`, commit ec3f47e)
 
 - New `analytic_gradient.py`: `EnergyGradient(AnalyticDerivative).compute_gradient(derivative)` for any
   one-parameter EnergyDerivative, from the notes' first-derivative section (eq:dE_general; eq:dE_imaginary for the
@@ -40,7 +40,7 @@ Code changes made with Claude. Newest first; dates absolute.
 - Mutation: the canonical doubles-normalization U^F_ac term with its sign flipped fails all four new tests (the 56
   H2O tests pass, confirming the gap). analytic_tensors.py restored from a copy. test_033: 79 passed.
 
-## 2026-12-31 22:03 -- Readability pass, analytic_tensors.py; literature citations (branch `analytic-cphf`, uncommitted)
+## 2026-12-31 22:03 -- Readability pass, analytic_tensors.py; literature citations (branch `analytic-cphf`, commit 6ba8940)
 
 - perturbations.py and the AnalyticTensor Notes: citations of the lgoi_hf_vcd manuscript replaced by Amos, Jalkanen,
   and Stephens, J. Phys. Chem. 92, 5571 (1988), Eqs. 3 (nuclear APT), 14 (VG APT, -2 i e hbar / m), 15 (AAT and its
@@ -59,7 +59,7 @@ Code changes made with Claude. Newest first; dates absolute.
   only -- test gap, see CLAUDE-CURRENT); singles-singles TPD term t_kc U^F_fc Ubar^R_ik t_if vanishes identically
   (symmetric t U^F t^T against antisymmetric Ubar^R_oo), so no test can see it.
 
-## 2026-12-31 21:31 -- Readability pass, CPHF side of analytic_base.py (branch `analytic-cphf`, uncommitted)
+## 2026-12-31 21:31 -- Readability pass, CPHF side of analytic_base.py (branch `analytic-cphf`, commit 6ba8940)
 
 - `_build_cphf_kernel` renamed `_build_orbital_hessian`; its result (`kernel`, `kernel_R`, `kernel_F`) is
   `orbital_hessian` everywhere (analytic_base, analytic_hessian, analytic_tensors, test_032), and `G` is `G_inverse`.
@@ -73,7 +73,7 @@ Code changes made with Claude. Newest first; dates absolute.
   perturbations.py (OrbitalResponse Notes) and test_032.
 - Analytic suites 014/018-022/024-026/032-034: 207 passed, 1 skipped (unchanged). Mutations 16/16 caught.
 
-## 2026-12-31 -- Readability pass, analytic_hessian.py (branch `analytic-cphf`, uncommitted; previous state a761458)
+## 2026-12-31 -- Readability pass, analytic_hessian.py (branch `analytic-cphf`, commit 6ba8940; previous state a761458)
 
 - The coupling `J` (built from `coulomb`, `exchange_ji`, `exchange_qi`) is now the orbital Hessian `A`, written as the
   unsimplified A' / A'' in one expression each; `coupled_y` is `A_U_y` (sum_qj A_pqij U^y_qj).
@@ -84,7 +84,7 @@ Code changes made with Claude. Newest first; dates absolute.
 - No references to the user's notes in code (user, 2026-12-31): removed from analytic_hessian.py and test_034.
 - test_034, test_014, test_022 and test_030's momentum test pass; mutations 16/16 caught.
 
-## 2026-12-30 20:04 -- Stage H: imaginary and mixed pairs in EnergyHessian (branch `analytic-cphf`, uncommitted)
+## 2026-12-30 20:04 -- Stage H: imaginary and mixed pairs in EnergyHessian (branch `analytic-cphf`, commit a761458)
 
 - `analytic_hessian.py`: every perturbation of `ORBITAL_RESPONSE` accepted. The element formula moved into
   `_second_derivative_element` (general_hessian_theory.tex eq:d2E_real / eq:d2E_imaginary); an imaginary pair uses
