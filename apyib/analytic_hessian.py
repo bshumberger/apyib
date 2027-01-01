@@ -19,10 +19,6 @@ OMITTED_SKELETON_PAIRS = {frozenset({'F_mag'}): 'the diamagnetic term (1/8)|H x 
                           frozenset({'F_mag', 'F_mom'}): 'the diamagnetic cross term A.(H x r)/2',
                           frozenset({'P_nuc', 'F_mom'}): 'the coupling of Gamma to the vector potential'}
 
-# Parameters that must be zero: the derivatives are taken at zero field and zero nuclear momentum, where the skeleton
-# second derivatives below are the full ones.
-FIELD_PARAMETERS = ('F_el', 'F_mag', 'F_mom', 'P_nuc')
-
 
 class EnergyHessian(AnalyticDerivative):
     """Analytic second derivative of the RHF energy with respect to two perturbations.
@@ -83,17 +79,12 @@ class EnergyHessian(AnalyticDerivative):
             raise ValueError("EnergyHessian computes second derivatives; pass an EnergyDerivative stepping two "
                              "parameters, e.g. perturbations.HESSIAN.")
         key_x, key_y = derivative.stepped_parameters
-        if 'F_mag' in (key_x, key_y) and self.parameters.get('magnetic_gauge_origin') == 'GIAO':
-            raise NotImplementedError(f"{derivative.name}: GIAOs (field-dependent orbitals) need the field derivatives "
-                                      "of the overlap and integrals, which Psi4 does not provide.")
+        self._check_no_giao(derivative)
         omitted = OMITTED_SKELETON_PAIRS.get(frozenset({key_x, key_y}))
         if omitted is not None:
             raise NotImplementedError(f"{derivative.name}: the Hamiltonian of hamiltonian.py leaves out {omitted}, "
                                       "which this second derivative needs.")
-        for key in FIELD_PARAMETERS:
-            if np.any(np.asarray(self.parameters.get(key, 0.0)) != 0):
-                raise ValueError(f"{derivative.name}: the analytic second derivatives are taken at zero field and "
-                                 f"zero nuclear momentum, but {key} is nonzero.")
+        self._check_zero_field_and_momentum(derivative)
         if orbitals not in ('non-canonical', 'canonical'):
             raise ValueError(f"orbitals must be 'non-canonical' or 'canonical', not {orbitals!r}.")
 
@@ -189,9 +180,8 @@ class EnergyHessian(AnalyticDerivative):
         #            - 2 sum_i eps_i eta_ii
         #            + 4 sum_pi eps_p U^x_pi U^y_pi + 4 sum_pi U^x_pi F^y_pi + 4 sum_pi U^y_pi F^x_pi
         #            + 4 sum_pi U^x_pi (A U^y)_pi
-        return (2 * oe.contract('ii->', h_xy)
-                + (0.0 if ERI_xy is None else oe.contract('ijij->', 2 * ERI_xy - ERI_xy.swapaxes(2, 3)))
-                - (0.0 if S_xy is None else 2 * oe.contract('ii,i->', S_xy, eps[o]))
+        # The first line is the skeleton part, shared with the first derivative.
+        return (AnalyticDerivative._skeleton_energy_derivative(o, eps, h_xy, S_xy, ERI_xy)
                 - 2 * oe.contract('i,i->', eta, eps[o])
                 + 4 * oe.contract('pi,pi,p->', U_x[:, o], U_y[:, o], eps)
                 + 4 * oe.contract('pi,pi->', U_x[:, o], F_y[:, o])

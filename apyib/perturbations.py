@@ -207,6 +207,9 @@ class EnergyDerivative:
 # dE/dR [E_h / a_0], indexed by Cartesian coordinate 0 ... 3*natom-1.
 NUCLEAR_GRADIENT = EnergyDerivative(name='nuclear gradient', stepped_parameters=('geom',), sign=+1)
 
+# mu = -dE/dF, the dipole moment [e a_0], indexed by field direction.
+DIPOLE_MOMENT = EnergyDerivative(name='dipole moment', stepped_parameters=('F_el',), sign=-1)
+
 # dE/dH, indexed by field direction.
 MAGNETIC_FIELD_GRADIENT = EnergyDerivative(name='magnetic field gradient', stepped_parameters=('F_mag',), sign=+1)
 

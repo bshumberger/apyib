@@ -2,7 +2,36 @@
 
 Code changes made with Claude. Newest first; dates absolute.
 
-## 2027-01-01 11:24 -- H2O2 canonical test in test_033 (branch `analytic-cphf`, uncommitted)
+## 2027-01-01 12:14 -- Orbital response branches on the response, raises for GIAOs (branch `analytic-cphf`, uncommitted)
+
+- analytic_base.py `_fill_orbital_response` takes the `OrbitalResponse` in place of the bare `imaginary` flag and
+  branches on its cases: occupied-virtual orthonormality (real basis independent / real basis dependent / imaginary
+  basis independent), dependent pairs and non-canonical blocks (basis dependent or not). It no longer lets
+  `S_alpha is None` stand in for "real, basis dependent": it raises ValueError for a mismatched S_alpha and
+  NotImplementedError for an imaginary basis-dependent response (GIAOs), where each real-form expression would be
+  silently wrong. The overlap terms name the orbital Hessian they need, A'.
+- `_fock_derivative` raises NotImplementedError for GIAOs too, and adds its overlap term only in the basis-dependent
+  branch. `_eri_derivative` left unchanged: its formula holds for any U, GIAOs included.
+- test_032: `test_builders_raise_at_the_point_of_the_mistake`. Mutations 5/5 caught; restored from a copy.
+- No numbers changed: suites 014/018-035 (not slow), 288 passed, 7 skipped (existing skip marks).
+
+## 2027-01-01 12:00 -- Analytic RHF energy first derivatives (branch `analytic-cphf`, uncommitted)
+
+- New `analytic_gradient.py`: `EnergyGradient(AnalyticDerivative).compute_gradient(derivative)` for any
+  one-parameter EnergyDerivative, from the notes' first-derivative section (eq:dE_general; eq:dE_imaginary for the
+  magnetic field, vector potential and nuclear momentum, which return only the nuclear part).
+  `_nuclear_first_derivative`: Psi4's nuclear repulsion gradient; -sum Z_A R_A for the electric field; zero otherwise.
+- `perturbations.DIPOLE_MOMENT` = EnergyDerivative('dipole moment', ('F_el',), sign=-1).
+- analytic_base.py: `FIELD_PARAMETERS` and the zero-field and GIAO checks moved here from analytic_hessian.py as
+  `_check_zero_field_and_momentum` and `_check_no_giao`; `_skeleton_energy_derivative` is the skeleton part shared by
+  the first and second derivatives, with both equations written above it (user's choice). EnergyHessian uses all
+  three; its numbers and raises are unchanged (same order of checks).
+- test_035_energy_gradient.py: 16 tests. Nuclear gradient and dipole vs Psi4 (H2O/STO-3G 4e-14 and 2e-13;
+  H2O2/6-31G*), vs finite difference (dipole 8.6e-9); nuclear parts by hand; imaginary gradients.
+  Mutations 12/12 caught (run against test_035 + test_034); files restored from copies.
+- Suites 014/018-035 (not slow): 286 passed, 7 skipped (existing skip marks).
+
+## 2027-01-01 11:24 -- H2O2 canonical test in test_033 (branch `analytic-cphf`, commit 6ba8940)
 
 - `test_h2o2_canonical_matches_finite_difference`: CID and CISD, AAT and VG APT, H2O2/STO-3G (moldict), canonical
   orbitals, full normalization, against the `spatial_LU` finite difference at a step of 1e-6 for both perturbations

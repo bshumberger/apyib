@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `analytic_gradient.EnergyGradient(parameters).compute_gradient(derivative)`: analytic RHF energy first derivatives,
+  the nuclear gradient (`NUCLEAR_GRADIENT`) and the dipole moment (new `DIPOLE_MOMENT`), nuclear parts included;
+  imaginary perturbations return their nuclear part, zero at zero field and momentum.
 - test_033 compares the canonical CID and CISD AAT and VG APT on H2O2, which has no symmetry, against the LU
   finite difference at a step of 1e-6.
 

@@ -5,6 +5,7 @@ import opt_einsum as oe
 import psi4
 import pytest
 import apyib
+from apyib.analytic_base import _fill_orbital_response
 from apyib.perturbations import ORBITAL_RESPONSE, PERTURBED_PARAMETERS
 from ..data.molecules import *
 
@@ -232,6 +233,32 @@ def test_solver_errors(reference):
     complex_m = SimpleNamespace(**{**vars(mo_basis_bundle), 'C': mo_basis_bundle.C.astype(complex)})
     with pytest.raises(ValueError, match='real reference orbitals'):
         derivative._solve_cphf(complex_m, electric, F_alpha)
+
+
+def test_builders_raise_at_the_point_of_the_mistake(reference):
+    # The solver refuses GIAOs before solving, but the fill and the Fock derivative raise on their own as well: each
+    # real-form expression in them (orthonormality, dependent pairs, non-canonical blocks, the overlap term of dF)
+    # would give a wrong answer for an imaginary basis-dependent response.
+    derivative, mo_basis_bundle = reference
+    m = mo_basis_bundle
+    F_alpha, S_alpha = _nuclear_derivatives(m)
+    nuclear = derivative._build_orbital_hessian(m, ORBITAL_RESPONSE['geom'])
+    giao = dataclasses.replace(ORBITAL_RESPONSE['F_mag'], basis_dependent=True)
+    giao_hessian = derivative._build_orbital_hessian(m, giao)
+    D_oo, D_vv = np.ones((m.no, m.no)), np.ones((m.nv, m.nv))
+
+    def fill(response, S):
+        return _fill_orbital_response(np.zeros((m.nv, m.no)), nuclear.A, m.F, D_oo, D_vv, m.no, m.nv, m.o, m.v,
+                                      m.f_, m.o_, m.v_, response, F_alpha[0], S, True, 'canonical')
+
+    with pytest.raises(NotImplementedError, match='field-dependent orbitals'):
+        fill(giao, S_alpha[0])
+    with pytest.raises(ValueError, match='nuclear position is basis dependent'):
+        fill(ORBITAL_RESPONSE['geom'], None)
+    with pytest.raises(ValueError, match='electric field is not basis dependent'):
+        fill(ORBITAL_RESPONSE['F_el'], S_alpha[0])
+    with pytest.raises(NotImplementedError, match='field-dependent orbitals'):
+        derivative._fock_derivative(m, giao_hessian, np.zeros((m.nbf, m.nbf)), F_alpha[0], S_alpha[0])
 
 
 def test_parallel_fill_matches_serial(reference):
