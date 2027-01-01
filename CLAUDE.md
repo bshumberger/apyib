@@ -290,6 +290,8 @@ Finite-difference AAT calculations require phase alignment of MO coefficients ac
 
 ### Test Data
 
+`apyib/tests/conftest.py` runs `psi4.core.clean()` before every test: Psi4 keeps scratch files between calculations in one process, and a stale one fails a later Psi4 calculation (PSIO_ERROR 18) depending on which tests pytest-xdist puts in the same worker.
+
 Molecular geometries are stored in `apyib/data/molecules.py` as a `moldict` dictionary (Psi4 format strings). Tests import them via `from ..data.molecules import *`. Tests compare against Psi4 reference values and hardcoded literature values.
 
 CCSD coverage lives in `test_027_CCSD_SO.py` (6 tests: H2O2/STO-3G and H2O/6-31G*, each with frozen core on and off, against live Psi4 plus hardcoded references; a check that the `cc_wfn` solver and the `energy()` dispatch agree; and a complex-arithmetic antisymmetry check on the doubles residual).
